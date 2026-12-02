@@ -6,6 +6,69 @@
 
 const SIZE = 15;
 
+/* ---------- 皮肤 ---------- */
+const SKINS = {
+  wood: {
+    id: 'wood', name: '古木',
+    swatch: 'linear-gradient(140deg,#f4e3c0,#2b3542)',
+    board: {
+      bg: ['#f7e7c5', '#efd9ac', '#e2c48d'],
+      grain: 'rgba(122, 74, 28, 0.05)',
+      border: 'rgba(112, 66, 22, 0.85)',
+      border2: 'rgba(112, 66, 22, 0.4)',
+      line: 'rgba(112, 66, 22, 0.72)',
+      star: 'rgba(90, 52, 16, 0.8)',
+      coord: 'rgba(112, 66, 22, 0.55)',
+      last_b: '#f0c987', last_w: '#c8483d',
+      win: 'rgba(200, 72, 61, 0.92)', winOuter: 'rgba(200, 72, 61, 0.7)', winRing: 'rgba(255, 236, 190, 0.8)',
+    },
+    stones: {
+      b: { top: '#6a7684', mid: '#2b3542', bot: '#0d1219', stroke: 'rgba(255,255,255,0.12)', glossA: 0.16 },
+      w: { top: '#ffffff', mid: '#f3f6fa', bot: '#c3cdd9', stroke: 'rgba(80,96,116,0.35)', glossA: 0.85 },
+    },
+  },
+  ink: {
+    id: 'ink', name: '墨玉',
+    swatch: 'linear-gradient(140deg,#39434c,#c9a96a)',
+    board: {
+      bg: ['#3a424b', '#2d333a', '#1e2328'],
+      grain: 'rgba(255,255,255,0.03)',
+      border: 'rgba(214, 190, 140, 0.62)',
+      border2: 'rgba(214, 190, 140, 0.26)',
+      line: 'rgba(214, 190, 140, 0.42)',
+      star: 'rgba(214, 190, 140, 0.6)',
+      coord: 'rgba(214, 190, 140, 0.45)',
+      last_b: '#e8c98b', last_w: '#d67066',
+      win: 'rgba(227, 176, 106, 0.95)', winOuter: 'rgba(227, 176, 106, 0.6)', winRing: 'rgba(244,232,170,0.85)',
+    },
+    stones: {
+      b: { top: '#4a5562', mid: '#1e252d', bot: '#06090d', stroke: 'rgba(214,190,140,0.2)', glossA: 0.2 },
+      w: { top: '#eef2f6', mid: '#dce3ec', bot: '#9ba6b3', stroke: 'rgba(56,70,85,0.4)', glossA: 0.65 },
+    },
+  },
+  celadon: {
+    id: 'celadon', name: '青瓷',
+    swatch: 'linear-gradient(140deg,#e6f1e8,#3f7f6a)',
+    board: {
+      bg: ['#f0f7f1', '#e4f0e7', '#d5e5da'],
+      grain: 'rgba(60, 96, 82, 0.05)',
+      border: 'rgba(58, 96, 82, 0.7)',
+      border2: 'rgba(58, 96, 82, 0.32)',
+      line: 'rgba(58, 96, 82, 0.52)',
+      star: 'rgba(58, 96, 82, 0.7)',
+      coord: 'rgba(58, 96, 82, 0.5)',
+      last_b: '#b5d4c7', last_w: '#a85a4c',
+      win: 'rgba(198, 70, 56, 0.9)', winOuter: 'rgba(198, 70, 56, 0.55)', winRing: 'rgba(255,255,255,0.8)',
+    },
+    stones: {
+      b: { top: '#50626f', mid: '#2a3742', bot: '#111820', stroke: 'rgba(255,255,255,0.15)', glossA: 0.2 },
+      w: { top: '#ffffff', mid: '#f4f8f5', bot: '#cbd7d1', stroke: 'rgba(58, 96, 82, 0.3)', glossA: 0.7 },
+    },
+  },
+};
+
+function skin() { return SKINS[S.skin] || SKINS.wood; }
+
 const REASON = {
   five: '五子连珠',
   resign: '认输',
@@ -35,7 +98,30 @@ const S = {
   failures: 0,
   joined: false,
   clockTimer: null,
+  skin: localStorage.getItem('gomoku.skin') || 'wood',
 };
+
+/* ---------- 离屏缓存 ---------- */
+let bgCache = null, bgCacheKey = '';
+let stoneCache = null, stoneCacheKey = '';
+let needDraw = false, rafScheduled = false;
+
+function scheduleDraw() {
+  needDraw = true;
+  if (rafScheduled) return;
+  rafScheduled = true;
+  requestAnimationFrame(() => { rafScheduled = false; if (needDraw) { needDraw = false; drawBoard(); } });
+}
+
+function roundRectOn(g, x, y, w, h, r) {
+  g.beginPath(); g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+function roundRect(x, y, w, h, r) { roundRectOn(ctx, x, y, w, h, r); }
 
 /* ---------------- 基础工具 ---------------- */
 function esc(s) {
@@ -190,7 +276,7 @@ function enterRoom(roomId) {
 
   requestAnimationFrame(() => {
     resizeCanvas();
-    drawBoard();
+    scheduleDraw();
   });
 }
 
@@ -270,7 +356,7 @@ function applyState(st) {
   renderMoveLog(st);
   appendChat(st.chat || [], firstState);
   updateSpecList(st);
-  drawBoard();
+  scheduleDraw();
 }
 
 function renderSeats(st) {
@@ -518,10 +604,29 @@ async function postAction(action, body) {
 
 async function sendMove(x, y) {
   if (S.busy) return;
+  const st = S.room;
+  if (!st) return;
   S.busy = true;
   S.hover = null;
-  drawBoard();
-  await postAction('move', { x, y });
+  // 乐观更新
+  const board = st.board || (st.board = []);
+  while (board.length < SIZE) board.push([]);
+  for (let i = 0; i < SIZE; i++) while (board[i].length < SIZE) board[i].push(null);
+  const prev = board[y][x];
+  board[y][x] = st.myColor;
+  st.lastMove = { x, y, color: st.myColor };
+  st.moveCount = (st.moveCount || 0) + 1;
+  st.turn = st.turn === 'b' ? 'w' : 'b';
+  scheduleDraw();
+
+  const ok = await postAction('move', { x, y });
+  if (!ok) {
+    board[y][x] = prev;
+    st.lastMove = null;
+    st.moveCount -= 1;
+    st.turn = st.turn === 'b' ? 'w' : 'b';
+    scheduleDraw();
+  }
   S.busy = false;
 }
 
@@ -652,7 +757,10 @@ function resizeCanvas() {
   geo.cell = cell;
   geo.ox = (rect.width - cell * (SIZE - 1)) / 2;
   geo.oy = (rect.height - cell * (SIZE - 1)) / 2;
-  drawBoard();
+
+  bgCache = null; bgCacheKey = '';
+  stoneCache = null; stoneCacheKey = '';
+  scheduleDraw();
 }
 
 function roundRect(x, y, w, h, r) {
@@ -672,90 +780,38 @@ function drawBoard() {
   const st = S.room;
   const { w, h, cell } = geo;
   if (!w || !h || !cell) return;
-  ctx.clearRect(0, 0, w, h);
 
-  // 木色底
-  const bg = ctx.createLinearGradient(0, 0, w * 0.7, h);
-  bg.addColorStop(0, '#f7e7c5');
-  bg.addColorStop(0.5, '#efd9ac');
-  bg.addColorStop(1, '#e2c48d');
-  roundRect(0, 0, w, h, 16);
-  ctx.fillStyle = bg;
-  ctx.fill();
-
-  // 木纹
-  ctx.save();
-  ctx.strokeStyle = 'rgba(122, 74, 28, 0.05)';
-  ctx.lineWidth = 1;
-  for (let i = 0; i < 26; i++) {
-    const y = (i / 26) * h + ((i * 37) % 13);
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(w * 0.32, y + 6, w * 0.62, y - 7, w, y + 3);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 外框
-  const m = cell * 0.62;
-  ctx.strokeStyle = 'rgba(112, 66, 22, 0.85)';
-  ctx.lineWidth = Math.max(2, cell * 0.05);
-  ctx.strokeRect(geo.ox - m, geo.oy - m, cell * (SIZE - 1) + m * 2, cell * (SIZE - 1) + m * 2);
-  ctx.strokeStyle = 'rgba(112, 66, 22, 0.4)';
-  ctx.lineWidth = Math.max(1, cell * 0.02);
-  ctx.strokeRect(geo.ox - m * 0.6, geo.oy - m * 0.6, cell * (SIZE - 1) + m * 1.2, cell * (SIZE - 1) + m * 1.2);
-
-  // 格线
-  ctx.strokeStyle = 'rgba(112, 66, 22, 0.72)';
-  ctx.lineWidth = Math.max(1, cell * 0.018);
-  ctx.beginPath();
-  for (let i = 0; i < SIZE; i++) {
-    ctx.moveTo(px(0), py(i));
-    ctx.lineTo(px(SIZE - 1), py(i));
-    ctx.moveTo(px(i), py(0));
-    ctx.lineTo(px(i), py(SIZE - 1));
-  }
-  ctx.stroke();
-
-  // 星位
-  const stars = [[3, 3], [11, 3], [3, 11], [11, 11], [7, 7]];
-  ctx.fillStyle = 'rgba(90, 52, 16, 0.8)';
-  for (const [x, y] of stars) {
-    ctx.beginPath();
-    ctx.arc(px(x), py(y), Math.max(1.6, cell * 0.085), 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 坐标
-  ctx.save();
-  ctx.fillStyle = 'rgba(112, 66, 22, 0.55)';
-  ctx.font = `600 ${Math.max(8, Math.round(cell * 0.3))}px "Helvetica Neue", Arial, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (let i = 0; i < SIZE; i++) {
-    ctx.fillText(String.fromCharCode(65 + i), px(i), py(0) - cell * 0.72);
-    ctx.fillText(String(SIZE - i), px(0) - cell * 0.72, py(i));
-  }
-  ctx.restore();
+  // 1. 棋盘底图（离屏缓存）
+  const bk = S.skin + '|' + w.toFixed(0) + '|' + h.toFixed(0) + '|' + cell.toFixed(1);
+  if (!bgCache || bgCacheKey !== bk) buildBgCache(bk);
+  ctx.drawImage(bgCache, 0, 0);
 
   if (!st) return;
 
-  // 落子
+  // 2. 落子（离屏 sprite）
+  const sk = skin().stones;
+  const skKey = S.skin + '|' + cell.toFixed(1);
+  if (!stoneCache || stoneCacheKey !== skKey) buildStoneCache(skKey);
   const board = st.board || [];
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
       const v = board[y] ? board[y][x] : null;
-      if (v === 'b' || v === 'w') drawStone(x, y, v, 1);
+      if (v === 'b' || v === 'w') {
+        const sp = v === 'b' ? stoneCache.b : stoneCache.w;
+        ctx.drawImage(sp, px(x) - sp.width / 2, py(y) - sp.height / 2);
+      }
     }
   }
 
-  // 最后一手
+  const pal = skin().board;
+
+  // 3. 最后一手标记
   if (st.lastMove) {
     const lm = st.lastMove;
     ctx.save();
     ctx.beginPath();
     ctx.arc(px(lm.x), py(lm.y), Math.max(2, cell * 0.09), 0, Math.PI * 2);
-    ctx.fillStyle = lm.color === 'b' ? '#f0c987' : '#c8483d';
+    ctx.fillStyle = lm.color === 'b' ? pal.last_b : pal.last_w;
     ctx.fill();
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
     ctx.lineWidth = 1;
@@ -763,76 +819,167 @@ function drawBoard() {
     ctx.restore();
   }
 
-  // 悬停预览
+  // 4. 悬停预览
   if (S.hover && st.status === 'playing' && st.myColor === st.turn && st.myColor !== 'spec') {
     const { x, y } = S.hover;
-    if (!board[y] || !board[y][x]) drawStone(x, y, st.myColor, 0.38);
+    if (!board[y] || !board[y][x]) {
+      const sp = st.myColor === 'b' ? stoneCache.b : stoneCache.w;
+      ctx.save(); ctx.globalAlpha = 0.38;
+      ctx.drawImage(sp, px(x) - sp.width / 2, py(y) - sp.height / 2);
+      ctx.restore();
+    }
   }
 
-  // 获胜连线
+  // 5. 获胜连线
   if (st.winLine && st.winLine.length >= 2) {
     const first = st.winLine[0];
     const last = st.winLine[st.winLine.length - 1];
     ctx.save();
-    ctx.strokeStyle = 'rgba(200, 72, 61, 0.92)';
+    ctx.strokeStyle = pal.win;
     ctx.lineWidth = Math.max(3, cell * 0.13);
     ctx.lineCap = 'round';
-    ctx.shadowColor = 'rgba(200, 72, 61, 0.7)';
+    ctx.shadowColor = pal.winOuter;
     ctx.shadowBlur = cell * 0.5;
     ctx.beginPath();
     ctx.moveTo(px(first[0]), py(first[1]));
     ctx.lineTo(px(last[0]), py(last[1]));
     ctx.stroke();
     ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = pal.winRing;
+    ctx.lineWidth = Math.max(1.5, cell * 0.05);
     for (const [x, y] of st.winLine) {
       ctx.beginPath();
       ctx.arc(px(x), py(y), cell * 0.3, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 236, 190, 0.8)';
-      ctx.lineWidth = Math.max(1.5, cell * 0.05);
       ctx.stroke();
     }
+    ctx.restore();
   }
 }
 
-function drawStone(x, y, color, alpha) {
-  const { cell } = geo;
-  const cx = px(x);
-  const cy = py(y);
-  const r = cell * 0.44;
-  ctx.save();
-  ctx.globalAlpha = alpha;
+/* ---------- 棋盘底图缓存 ---------- */
+function buildBgCache(key) {
+  const { w, h, cell } = geo;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const off = document.createElement('canvas');
+  off.width = Math.round(w * dpr);
+  off.height = Math.round(h * dpr);
+  const g = off.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pal = skin().board;
 
-  ctx.beginPath();
-  ctx.arc(cx + cell * 0.035, cy + cell * 0.06, r, 0, Math.PI * 2);
-  ctx.fillStyle = 'rgba(40, 22, 6, 0.28)';
-  ctx.fill();
+  // 木色底
+  const bg = g.createLinearGradient(0, 0, w * 0.7, h);
+  bg.addColorStop(0, pal.bg[0]);
+  bg.addColorStop(0.5, pal.bg[1]);
+  bg.addColorStop(1, pal.bg[2]);
+  roundRectOn(g, 0, 0, w, h, 16);
+  g.fillStyle = bg;
+  g.fill();
 
-  const grad = ctx.createRadialGradient(cx - r * 0.34, cy - r * 0.4, r * 0.12, cx, cy, r * 1.04);
-  if (color === 'b') {
-    grad.addColorStop(0, '#6a7684');
-    grad.addColorStop(0.42, '#2b3542');
-    grad.addColorStop(1, '#0d1219');
-  } else {
-    grad.addColorStop(0, '#ffffff');
-    grad.addColorStop(0.55, '#f3f6fa');
-    grad.addColorStop(1, '#c3cdd9');
+  // 木纹
+  g.save();
+  g.strokeStyle = pal.grain;
+  g.lineWidth = 1;
+  for (let i = 0; i < 26; i++) {
+    const y = (i / 26) * h + ((i * 37) % 13);
+    g.beginPath();
+    g.moveTo(0, y);
+    g.bezierCurveTo(w * 0.32, y + 6, w * 0.62, y - 7, w, y + 3);
+    g.stroke();
   }
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fillStyle = grad;
-  ctx.fill();
+  g.restore();
 
-  ctx.strokeStyle = color === 'b' ? 'rgba(255, 255, 255, 0.12)' : 'rgba(80, 96, 116, 0.35)';
-  ctx.lineWidth = Math.max(1, cell * 0.018);
-  ctx.stroke();
+  // 外框
+  const m = cell * 0.62;
+  g.strokeStyle = pal.border;
+  g.lineWidth = Math.max(2, cell * 0.05);
+  g.strokeRect(geo.ox - m, geo.oy - m, cell * (SIZE - 1) + m * 2, cell * (SIZE - 1) + m * 2);
+  g.strokeStyle = pal.border2;
+  g.lineWidth = Math.max(1, cell * 0.02);
+  g.strokeRect(geo.ox - m * 0.6, geo.oy - m * 0.6, cell * (SIZE - 1) + m * 1.2, cell * (SIZE - 1) + m * 1.2);
 
-  // 高光
-  ctx.beginPath();
-  ctx.ellipse(cx - r * 0.32, cy - r * 0.38, r * 0.34, r * 0.22, -0.7, 0, Math.PI * 2);
-  ctx.fillStyle = color === 'b' ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.85)';
-  ctx.fill();
+  // 格线
+  g.strokeStyle = pal.line;
+  g.lineWidth = Math.max(1, cell * 0.018);
+  g.beginPath();
+  for (let i = 0; i < SIZE; i++) {
+    g.moveTo(px(0), py(i));
+    g.lineTo(px(SIZE - 1), py(i));
+    g.moveTo(px(i), py(0));
+    g.lineTo(px(i), py(SIZE - 1));
+  }
+  g.stroke();
 
-  ctx.restore();
+  // 星位
+  g.fillStyle = pal.star;
+  for (const [x, y] of [[3, 3], [11, 3], [3, 11], [11, 11], [7, 7]]) {
+    g.beginPath();
+    g.arc(px(x), py(y), Math.max(1.6, cell * 0.085), 0, Math.PI * 2);
+    g.fill();
+  }
+
+  // 坐标
+  g.save();
+  g.fillStyle = pal.coord;
+  g.font = `600 ${Math.max(8, Math.round(cell * 0.3))}px "Helvetica Neue", Arial, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  for (let i = 0; i < SIZE; i++) {
+    g.fillText(String.fromCharCode(65 + i), px(i), py(0) - cell * 0.72);
+    g.fillText(String(SIZE - i), px(0) - cell * 0.72, py(i));
+  }
+  g.restore();
+
+  bgCache = off; bgCacheKey = key;
+}
+
+/* ---------- 棋子 sprite 缓存 ---------- */
+function buildStoneCache(key) {
+  const { cell } = geo;
+  const r = cell * 0.44;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const size = Math.ceil(r * 2.18 + cell * 0.16);
+  const cx = size / 2;
+  const cy = size / 2 + cell * 0.03;
+  const pieces = {};
+  for (const color of ['b', 'w']) {
+    const sk = skin().stones[color];
+    const off = document.createElement('canvas');
+    off.width = Math.round(size * dpr);
+    off.height = Math.round(size * dpr);
+    const g = off.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // 投影
+    g.save();
+    g.beginPath();
+    g.arc(cx + cell * 0.035, cy + cell * 0.06, r, 0, Math.PI * 2);
+    g.fillStyle = color === 'b' ? 'rgba(10, 8, 4, 0.32)' : 'rgba(60, 45, 20, 0.28)';
+    g.fill();
+    g.restore();
+    // 本体
+    const grad = g.createRadialGradient(cx - r * 0.34, cy - r * 0.4, r * 0.12, cx, cy, r * 1.04);
+    grad.addColorStop(0, sk.top);
+    grad.addColorStop(0.42, sk.mid);
+    grad.addColorStop(1, sk.bot);
+    g.beginPath();
+    g.arc(cx, cy, r, 0, Math.PI * 2);
+    g.fillStyle = grad;
+    g.fill();
+    // 描边
+    g.strokeStyle = sk.stroke;
+    g.lineWidth = Math.max(1, cell * 0.018);
+    g.stroke();
+    // 高光
+    g.save();
+    g.beginPath();
+    g.ellipse(cx - r * 0.32, cy - r * 0.38, r * 0.34, r * 0.22, -0.7, 0, Math.PI * 2);
+    g.fillStyle = `rgba(255, 255, 255, ${sk.glossA})`;
+    g.fill();
+    g.restore();
+    pieces[color] = off;
+  }
+  stoneCache = pieces; stoneCacheKey = key;
 }
 
 function hitTest(clientX, clientY) {
@@ -851,18 +998,18 @@ function hitTest(clientX, clientY) {
 canvas.addEventListener('mousemove', (e) => {
   const st = S.room;
   if (!st || st.status !== 'playing' || st.myColor === 'spec' || st.turn !== st.myColor) {
-    if (S.hover) { S.hover = null; drawBoard(); }
+    if (S.hover) { S.hover = null; scheduleDraw(); }
     return;
   }
   const hit = hitTest(e.clientX, e.clientY);
   const same = S.hover && hit && S.hover.x === hit.x && S.hover.y === hit.y;
   if (same || (!hit && !S.hover)) return;
   S.hover = hit;
-  drawBoard();
+  scheduleDraw();
 });
 
 canvas.addEventListener('mouseleave', () => {
-  if (S.hover) { S.hover = null; drawBoard(); }
+  if (S.hover) { S.hover = null; scheduleDraw(); }
 });
 
 canvas.addEventListener('click', (e) => {
@@ -940,8 +1087,43 @@ function bind() {
   }, 3500);
 }
 
+function setSkin(id) {
+  if (!SKINS[id]) return;
+  S.skin = id;
+  localStorage.setItem('gomoku.skin', id);
+  bgCache = null; bgCacheKey = '';
+  stoneCache = null; stoneCacheKey = '';
+  applySkin();
+}
+function applySkin() {
+  const picker = $('skinPicker');
+  if (picker) picker.querySelectorAll('.skin-btn').forEach((b) => b.classList.toggle('active', b.dataset.skin === S.skin));
+  scheduleDraw();
+}
+function renderSkinPicker() {
+  const el = $('skinPicker');
+  if (!el) return;
+  el.innerHTML = '';
+  Object.keys(SKINS).forEach((key) => {
+    const s = SKINS[key];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'skin-btn' + (S.skin === key ? ' active' : '');
+    btn.dataset.skin = key;
+    btn.title = s.name + '皮肤';
+    const dot = document.createElement('i');
+    dot.style.background = s.swatch;
+    btn.appendChild(dot);
+    btn.appendChild(document.createTextNode(s.name));
+    btn.addEventListener('click', () => setSkin(key));
+    el.appendChild(btn);
+  });
+}
+
 function start() {
   bind();
+  renderSkinPicker();
+  applySkin();
   const m = location.hash.match(/^#r=([a-f0-9]{8})$/);
   if (m) enterRoom(m[1]);
   else loadRooms();
