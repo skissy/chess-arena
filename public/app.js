@@ -166,10 +166,19 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
+const NICK_POOL = [
+  '公园棋王', '街边老炮', '过河小卒', '卧槽马', '马后炮本炮', '当头炮选手',
+  '飞象过河', '铁门栓门主', '仙人指路', '闷宫制造者', '悔棋大师', '落子无悔',
+  '摸子走子', '观棋不语', '长考型选手', '随手一步', '野路子棋手', '只爱拱卒',
+  '不服再来', '让先不让子', '楚河汉界', '一子定乾坤', '半夜下棋人', '佛系棋手',
+  '硬核老棋迷', '菜鸟求轻虐', '专治各种不服', '输棋不输嘴', '赢棋靠运气',
+  '想三步再说', '棋盘扫地僧', '隔壁棋摊王', '冷门开局爱好者', '残局收尸人',
+];
+
 function nick() {
   let n = localStorage.getItem('chess.nick');
-  if (!n) {
-    n = '棋友' + Math.floor(100 + Math.random() * 900);
+  if (!n || /^棋友\d{3}$/.test(n)) {
+    n = NICK_POOL[Math.floor(Math.random() * NICK_POOL.length)];
     localStorage.setItem('chess.nick', n);
   }
   return n;
