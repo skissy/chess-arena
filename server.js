@@ -891,14 +891,13 @@ async function handleApi(req, res, pathname, query) {
     if (color !== 'r' && color !== 'b') return json(res, 403, { ok: false, error: '观战者不能发起重开' });
     if (room.status !== 'over') return json(res, 400, { ok: false, error: '对局结束后才能重新开始' });
     if (!room.rematch.includes(color)) room.rematch.push(color);
-    if (room.players.r && room.players.b) {
-      if (room.rematch.length >= 2) {
-        resetGame(room);
-        pushChat(room, 'sys', '系统', '双方已就绪，新的一局开始');
-      }
-    } else {
+    if (room.mode === 'ai' || !(room.players.r && room.players.b)) {
+      // 人机对战由电脑默认同意，单方点击即可重开；空座棋室同样直接重开
       resetGame(room);
-      pushChat(room, 'sys', '系统', '已重置棋盘，等待对手入座');
+      pushChat(room, 'sys', '系统', room.mode === 'ai' ? '新的一局开始' : '已重置棋盘，等待对手入座');
+    } else if (room.rematch.length >= 2) {
+      resetGame(room);
+      pushChat(room, 'sys', '系统', '双方已就绪，新的一局开始');
     }
     bump(room);
     return json(res, 200, { ok: true, state: snapshot(room, viewer) });
