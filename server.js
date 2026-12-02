@@ -8,8 +8,20 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
-const { handleGomokuApi } = require('./gomoku');
+const {
+  handleGomokuApi,
+  startMaintenance: startGomokuMaintenance,
+  stopMaintenance: stopGomokuMaintenance,
+} = require('./gomoku');
+const {
+  rid,
+  token,
+  json,
+  readBody,
+  clientIp,
+  createRateLimiter,
+  createLongPollManager,
+} = require('./room-common');
 
 const PORT = Number(process.env.PORT || 8000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -21,6 +33,7 @@ const ROOM_TTL_MS = 3 * 60 * 60 * 1000; // 活跃房间保留
 const MAX_ROOMS = 300;
 const MAX_CHAT = 60;
 const MAX_MOVES = 400;
+const MAX_SPECTATORS = 50;
 
 /* ------------------------------------------------------------------ */
 /* 棋规引擎                                                            */
@@ -296,18 +309,18 @@ function moveNotation(board, from, to) {
 
 /** @type {Map<string, any>} */
 const rooms = new Map();
-/** roomId -> Set<resolve> 长轮询挂起者 */
-const waiters = new Map();
-
-function rid() {
-  return crypto.randomBytes(4).toString('hex');
-}
-function token() {
-  return crypto.randomBytes(12).toString('hex');
-}
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
+const longPoll = createLongPollManager({
+  maxTotal: 2000,
+  maxPerRoom: 100,
+  maxPerIp: 25,
+  onBump(room) {
+    room.legalCache = null;
+  },
+});
+const { bump, waitForChange } = longPoll;
+const roomCreateRate = createRateLimiter({ limit: 20, windowMs: 10 * 60 * 1000 });
+const joinRate = createRateLimiter({ limit: 120, windowMs: 10 * 60 * 1000 });
+const chatIpRate = createRateLimiter({ limit: 30, windowMs: 10 * 1000 });
 
 function cleanName(raw, fallback) {
   if (typeof raw !== 'string') return fallback;
@@ -342,45 +355,16 @@ function createRoom(name, hostName) {
     rematch: [],
     seq: 1,
     legalCache: null,
+    positions: new Map(),
+    checkStreak: { r: 0, b: 0 },
   };
+  room.positions.set(positionKey(room.board, room.turn), 1);
   rooms.set(id, room);
   return room;
 }
 
 function other(color) {
   return color === 'r' ? 'b' : 'r';
-}
-
-function bump(room) {
-  room.seq += 1;
-  room.lastActive = Date.now();
-  room.legalCache = null;
-  const set = waiters.get(room.id);
-  if (set && set.size) {
-    for (const resolve of set) resolve();
-    set.clear();
-  }
-}
-
-function waitForChange(room, since, timeoutMs) {
-  if (room.seq !== since) return Promise.resolve();
-  return new Promise((resolve) => {
-    let set = waiters.get(room.id);
-    if (!set) {
-      set = new Set();
-      waiters.set(room.id, set);
-    }
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      set.delete(finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, timeoutMs);
-    set.add(finish);
-  });
 }
 
 function touch(room, viewerToken) {
@@ -409,6 +393,10 @@ function timeLeft(room) {
 
 function boardJSON(board) {
   return board.map((row) => row.map((p) => (p ? p.c + p.t : null)));
+}
+
+function positionKey(board, turn) {
+  return turn + ':' + JSON.stringify(boardJSON(board));
 }
 
 function snapshot(room, viewerToken) {
@@ -486,6 +474,8 @@ function resetGame(room) {
   room.lastMove = null;
   room.turnStartedAt = Date.now();
   room.rematch = [];
+  room.positions = new Map([[positionKey(room.board, room.turn), 1]]);
+  room.checkStreak = { r: 0, b: 0 };
 }
 
 function applyMove(room, color, from, to) {
@@ -520,10 +510,23 @@ function applyMove(room, color, from, to) {
   const oppKing = findKing(room.board, room.turn);
   room.check = oppKing ? attacked(room.board, oppKing[0], oppKing[1], color) : false;
 
+  room.checkStreak[color] = room.check ? room.checkStreak[color] + 1 : 0;
+
   if (Object.keys(oppLegal).length === 0) {
     room.status = 'over';
     room.winner = color;
     room.endReason = room.check ? 'checkmate' : 'stalemate';
+  } else {
+    const key = positionKey(room.board, room.turn);
+    const repetitions = (room.positions.get(key) || 0) + 1;
+    room.positions.set(key, repetitions);
+    if (repetitions >= 3) {
+      room.status = 'over';
+      const checking = room.check && room.checkStreak[color] >= 2;
+      const mutualChecking = checking && room.checkStreak[room.turn] >= 2;
+      room.winner = checking && !mutualChecking ? room.turn : null;
+      room.endReason = checking && !mutualChecking ? 'repetition-check' : 'repetition';
+    }
   }
   bump(room);
   return null;
@@ -543,41 +546,6 @@ const MIME = {
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
 };
-
-function json(res, code, obj) {
-  const body = JSON.stringify(obj);
-  res.writeHead(code, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-    'Content-Length': Buffer.byteLength(body),
-  });
-  res.end(body);
-}
-
-function readBody(req) {
-  return new Promise((resolve, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      if (size > 16384) {
-        reject(new Error('body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      if (!chunks.length) return resolve({});
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
-      } catch (e) {
-        reject(new Error('invalid json'));
-      }
-    });
-    req.on('error', reject);
-  });
-}
 
 function serveStatic(req, res, pathname) {
   let rel = pathname === '/' ? '/index.html' : pathname;
@@ -656,6 +624,7 @@ async function handleApi(req, res, pathname, query) {
   }
 
   if (pathname === '/api/rooms' && req.method === 'POST') {
+    if (!roomCreateRate.consume(clientIp(req))) return json(res, 429, { ok: false, error: '创建棋室过于频繁，请稍后再试' });
     const body = await readBody(req);
     if (rooms.size >= MAX_ROOMS) return json(res, 503, { ok: false, error: '棋室数量已达上限，请稍后再试' });
     const hostName = cleanName(body.name, '红方棋手');
@@ -675,19 +644,24 @@ async function handleApi(req, res, pathname, query) {
 
   const sub = m[2];
   const body = req.method === 'POST' ? await readBody(req) : {};
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return json(res, 400, { ok: false, error: '参数错误' });
 
   if (sub === 'sync' && req.method === 'GET') {
     const viewer = String(query.get('token') || '');
     const since = Number(query.get('since') || 0);
     if (viewer) touch(room, viewer);
     if (since && since === room.seq) {
-      await waitForChange(room, since, LONGPOLL_MS);
+      const result = await waitForChange(room, since, LONGPOLL_MS, { req, res, ip: clientIp(req) });
+      if (result === 'limited') return json(res, 429, { ok: false, error: '同步连接过多，请稍后再试' });
+      if (result === 'gone') return json(res, 404, { ok: false, error: '棋室不存在或已过期' });
+      if (result === 'closed' || res.destroyed) return;
       if (viewer) touch(room, viewer);
     }
     return json(res, 200, { ok: true, state: snapshot(room, viewer) });
   }
 
   if (sub === 'join' && req.method === 'POST') {
+    if (!joinRate.consume(clientIp(req))) return json(res, 429, { ok: false, error: '加入棋室过于频繁，请稍后再试' });
     const viewer = typeof body.token === 'string' ? body.token : '';
     const name = cleanName(body.name, '匿名棋友');
     const seat = body.seat;
@@ -700,7 +674,8 @@ async function handleApi(req, res, pathname, query) {
       bump(room);
       return json(res, 200, { ok: true, token: viewer, role: existing, state: snapshot(room, viewer) });
     }
-    if (existing === 'spec') {
+    const wantsPlayerSeat = seat === 'r' || seat === 'b' || seat === 'auto';
+    if (existing === 'spec' && !wantsPlayerSeat) {
       const s = room.spectators.get(viewer);
       s.name = name;
       s.lastSeen = Date.now();
@@ -729,9 +704,14 @@ async function handleApi(req, res, pathname, query) {
 
     const newToken = viewer || token();
     if (target === 'spec') {
+      const alreadySpectating = room.spectators.has(newToken);
+      if (!alreadySpectating && room.spectators.size >= MAX_SPECTATORS) {
+        return json(res, 503, { ok: false, error: '观战人数已满，请稍后再试' });
+      }
       room.spectators.set(newToken, { name, lastSeen: Date.now() });
-      pushChat(room, 'sys', '系统', `${name} 进入观战`);
+      if (!alreadySpectating) pushChat(room, 'sys', '系统', `${name} 进入观战`);
     } else {
+      if (existing === 'spec') room.spectators.delete(viewer);
       room.players[target] = { token: newToken, name, lastSeen: Date.now() };
       pushChat(room, 'sys', '系统', `${name} 执${target === 'r' ? '红' : '黑'}入座`);
       if (room.players.r && room.players.b) {
@@ -763,6 +743,7 @@ async function handleApi(req, res, pathname, query) {
     if (!role) return json(res, 403, { ok: false, error: '请先加入棋室' });
     const text = typeof body.text === 'string' ? body.text.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 60) : '';
     if (!text) return json(res, 400, { ok: false, error: '消息为空' });
+    if (!chatIpRate.consume(clientIp(req))) return json(res, 429, { ok: false, error: '消息发送过于频繁，请稍后再试' });
     const now = Date.now();
     const last = room.chatRate.get(viewer) || 0;
     if (now - last < 700) return json(res, 429, { ok: false, error: '发送太快啦' });
@@ -790,6 +771,7 @@ async function handleApi(req, res, pathname, query) {
     const viewer = String(body.token || '');
     const color = roleOf(room, viewer);
     if (color !== 'r' && color !== 'b') return json(res, 403, { ok: false, error: '观战者不能发起重开' });
+    if (room.status !== 'over') return json(res, 400, { ok: false, error: '对局结束后才能重新开始' });
     if (!room.rematch.includes(color)) room.rematch.push(color);
     if (room.players.r && room.players.b) {
       if (room.rematch.length >= 2) {
@@ -861,31 +843,87 @@ const server = http.createServer((req, res) => {
 /* 定时任务：超时判负、在线状态、房间回收                              */
 /* ------------------------------------------------------------------ */
 
-setInterval(() => {
-  const now = Date.now();
-  for (const room of rooms.values()) {
-    if (room.status === 'playing' && now - room.turnStartedAt > MOVE_LIMIT_MS) {
-      const loser = room.turn;
-      const winner = other(loser);
-      room.status = 'over';
-      room.winner = winner;
-      room.endReason = 'timeout';
-      pushChat(room, 'sys', '系统', `${room.players[loser] ? room.players[loser].name : loser} 超时，${room.players[winner] ? room.players[winner].name : winner} 获胜`);
-      bump(room);
-    }
-    if (now - room.lastActive > ROOM_TTL_MS) rooms.delete(room.id);
-  }
-  // 清理过期的观战者
-  for (const room of rooms.values()) {
-    for (const [t, s] of room.spectators) {
-      if (now - s.lastSeen > 10 * 60 * 1000) room.spectators.delete(t);
-    }
-    for (const [t, ts] of room.chatRate) {
-      if (now - ts > 60 * 1000) room.chatRate.delete(t);
-    }
-  }
-}, 1000);
+let maintenanceTimer = null;
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log('chess-arena listening on 0.0.0.0:' + PORT);
-});
+function startMaintenance() {
+  if (maintenanceTimer) return;
+  maintenanceTimer = setInterval(() => {
+    const now = Date.now();
+    for (const room of rooms.values()) {
+      if (room.status === 'playing' && now - room.turnStartedAt > MOVE_LIMIT_MS) {
+        const loser = room.turn;
+        const winner = other(loser);
+        room.status = 'over';
+        room.winner = winner;
+        room.endReason = 'timeout';
+        pushChat(room, 'sys', '系统', `${room.players[loser] ? room.players[loser].name : loser} 超时，${room.players[winner] ? room.players[winner].name : winner} 获胜`);
+        bump(room);
+      }
+      if (now - room.lastActive > ROOM_TTL_MS) {
+        longPoll.clearRoom(room.id);
+        rooms.delete(room.id);
+      }
+    }
+    for (const room of rooms.values()) {
+      for (const [t, s] of room.spectators) {
+        if (now - s.lastSeen > 10 * 60 * 1000) room.spectators.delete(t);
+      }
+      for (const [t, ts] of room.chatRate) {
+        if (now - ts > 60 * 1000) room.chatRate.delete(t);
+      }
+    }
+  }, 1000);
+}
+
+function stopMaintenance() {
+  if (!maintenanceTimer) return;
+  clearInterval(maintenanceTimer);
+  maintenanceTimer = null;
+}
+
+function startServer(port = PORT, host = '0.0.0.0') {
+  return new Promise((resolve, reject) => {
+    const onError = (err) => reject(err);
+    server.once('error', onError);
+    server.listen(port, host, () => {
+      server.off('error', onError);
+      startMaintenance();
+      startGomokuMaintenance();
+      if (require.main === module) {
+        console.log('chess-arena listening on ' + host + ':' + server.address().port);
+      }
+      resolve(server);
+    });
+  });
+}
+
+async function stopServer() {
+  stopMaintenance();
+  stopGomokuMaintenance();
+  longPoll.close();
+  if (!server.listening) return;
+  await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+}
+
+if (require.main === module) {
+  startServer().catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = {
+  server,
+  startServer,
+  stopServer,
+  rooms,
+  newBoard,
+  cloneBoard,
+  genMoves,
+  legalMovesFrom,
+  legalMoveMap,
+  positionKey,
+  createRoom,
+  resetGame,
+  applyMove,
+};

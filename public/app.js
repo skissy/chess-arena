@@ -9,6 +9,8 @@ const CHARS = {
   bK: '將', bA: '士', bB: '象', bN: '馬', bR: '車', bC: '砲', bP: '卒',
 };
 
+const PIECE_TYPES = ['K', 'A', 'B', 'N', 'R', 'C', 'P'];
+
 const SKINS = {
   wood: {
     id: 'wood',
@@ -115,6 +117,8 @@ const REASON = {
   resign: '认输',
   timeout: '超时',
   capture: '擒王',
+  repetition: '重复局面',
+  'repetition-check': '长将判负',
 };
 
 const $ = (id) => document.getElementById(id);
@@ -419,8 +423,13 @@ function renderHint(st) {
   if (st.status === 'waiting') {
     el.innerHTML = '等待另一位棋手入座<br>把邀请链接发给朋友，或等观战者上座';
   } else if (st.status === 'over') {
-    const winner = st.winner === 'r' ? '红方' : '黑方';
-    el.innerHTML = `本局结束 · <strong>${winner}获胜</strong>（${REASON[st.endReason] || '结束'}）`;
+    const reason = REASON[st.endReason] || '结束';
+    if (st.winner == null) {
+      el.innerHTML = `本局结束 · <strong>和棋</strong>（${reason}）`;
+    } else {
+      const winner = st.winner === 'r' ? '红方' : '黑方';
+      el.innerHTML = `本局结束 · <strong>${winner}获胜</strong>（${reason}）`;
+    }
   } else if (st.myColor === st.turn) {
     el.innerHTML = '<strong>轮到你走棋</strong> · 每步限时 90 秒';
   } else if (st.myColor === 'spec') {
@@ -439,6 +448,8 @@ function renderBanner(st) {
   b.classList.remove('hidden');
   if (st.status === 'waiting') {
     b.innerHTML = '等待棋手入座<small>分享邀请链接，即可开始对弈</small>';
+  } else if (st.winner == null) {
+    b.innerHTML = `和棋 · ${REASON[st.endReason] || '结束'}<small>点击「重新开始」再来一局</small>`;
   } else {
     const winner = st.winner === 'r' ? '红方' : '黑方';
     b.innerHTML = `${winner}胜 · ${REASON[st.endReason] || ''}<small>点击「重新开始」再来一局</small>`;
@@ -450,7 +461,7 @@ function renderButtons(st) {
   const rematch = $('rematchBtn');
   const isPlayer = st.myColor === 'r' || st.myColor === 'b';
   resign.disabled = !(isPlayer && st.status === 'playing');
-  rematch.disabled = !isPlayer;
+  rematch.disabled = !(isPlayer && st.status === 'over');
 
   const voted = (st.rematch || []).includes(st.myColor);
   if (st.status === 'over' && isPlayer && (st.players.r && st.players.b) && voted) {
@@ -835,11 +846,12 @@ function checkAnimTick() {
 function drawBoard() {
   const { w, h, cell } = geo;
   if (!w || !h || !cell) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
   // 1. 棋盘底图（离屏缓存）
   const key = S.skin + '|' + w + '|' + h + '|' + cell.toFixed(1);
   if (!bgCache || bgCacheKey !== key) buildBgCache(key);
-  ctx.drawImage(bgCache, 0, 0);
+  CanvasUtils.drawBackground(ctx, bgCache, w, h);
 
   const st = S.room;
   if (!st) return;
@@ -873,7 +885,7 @@ function drawBoard() {
       const p = st.board[r][c];
       if (p) {
         const sp = pieceCache[p];
-        if (sp) ctx.drawImage(sp, px(c) - sp.width / 2, py(r) - sp.height / 2);
+        if (sp) CanvasUtils.drawCenteredSprite(ctx, sp, px(c), py(r), dpr);
       }
     }
   }
@@ -1047,7 +1059,7 @@ function buildPieceCache(key) {
 
   for (const color of ['r', 'b']) {
     const sk = skin().pieces[color];
-    for (const t of Object.keys(PIECE_NAME[color])) {
+    for (const t of PIECE_TYPES) {
       const pieceKey = color + t;
       const size = Math.ceil(rad * 2.12 + 4);
       const off = document.createElement('canvas');

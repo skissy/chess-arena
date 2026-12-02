@@ -426,7 +426,7 @@ function renderButtons(st) {
   const rematch = $('rematchBtn');
   const isPlayer = st.myColor === 'b' || st.myColor === 'w';
   resign.disabled = !(isPlayer && st.status === 'playing');
-  rematch.disabled = !isPlayer;
+  rematch.disabled = !(isPlayer && st.status === 'over');
 
   const voted = (st.rematch || []).includes(st.myColor);
   if (st.status === 'over' && isPlayer && st.players.b && st.players.w && voted) {
@@ -780,11 +780,12 @@ function drawBoard() {
   const st = S.room;
   const { w, h, cell } = geo;
   if (!w || !h || !cell) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
   // 1. 棋盘底图（离屏缓存）
   const bk = S.skin + '|' + w.toFixed(0) + '|' + h.toFixed(0) + '|' + cell.toFixed(1);
   if (!bgCache || bgCacheKey !== bk) buildBgCache(bk);
-  ctx.drawImage(bgCache, 0, 0);
+  CanvasUtils.drawBackground(ctx, bgCache, w, h);
 
   if (!st) return;
 
@@ -798,7 +799,7 @@ function drawBoard() {
       const v = board[y] ? board[y][x] : null;
       if (v === 'b' || v === 'w') {
         const sp = v === 'b' ? stoneCache.b : stoneCache.w;
-        ctx.drawImage(sp, px(x) - sp.width / 2, py(y) - sp.height / 2);
+        CanvasUtils.drawCenteredSprite(ctx, sp, px(x), py(y), dpr);
       }
     }
   }
@@ -825,7 +826,7 @@ function drawBoard() {
     if (!board[y] || !board[y][x]) {
       const sp = st.myColor === 'b' ? stoneCache.b : stoneCache.w;
       ctx.save(); ctx.globalAlpha = 0.38;
-      ctx.drawImage(sp, px(x) - sp.width / 2, py(y) - sp.height / 2);
+      CanvasUtils.drawCenteredSprite(ctx, sp, px(x), py(y), dpr);
       ctx.restore();
     }
   }
