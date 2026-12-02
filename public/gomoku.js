@@ -140,6 +140,36 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
+function confirmDialog(title, message, confirmText = '确定') {
+  return new Promise((resolve) => {
+    const modal = $('confirmModal');
+    const okBtn = $('confirmOk');
+    const cancelBtn = $('confirmCancel');
+    $('confirmTitle').textContent = title;
+    $('confirmMessage').textContent = message;
+    okBtn.textContent = confirmText;
+    modal.classList.remove('hidden');
+    okBtn.focus();
+
+    const finish = (result) => {
+      modal.classList.add('hidden');
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey);
+      resolve(result);
+    };
+    const onOk = () => finish(true);
+    const onCancel = () => finish(false);
+    const onBackdrop = (e) => { if (e.target === modal) finish(false); };
+    const onKey = (e) => { if (e.key === 'Escape') finish(false); };
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey);
+  });
+}
+
 const NICK_POOL = [
   '公园棋王', '街边老炮', '五子连珠', '天元开局', '堵你活三', '连五就收工',
   '三三禁手', '落子无悔', '悔棋大师', '观棋不语', '长考型选手', '随手一步',
@@ -1090,7 +1120,8 @@ function bind() {
   });
 
   $('deleteBtn').addEventListener('click', async () => {
-    if (!confirm('确认解散棋室？所有玩家和观战者都会被清退。此操作不可撤销。')) return;
+    const ok = await confirmDialog('解散棋室', '确认解散棋室？所有玩家和观战者都会被清退。此操作不可撤销。', '确定解散');
+    if (!ok) return;
     try {
       const r = await fetch(`/api/gomoku/rooms/${S.roomId}/delete`, {
         method: 'POST',
