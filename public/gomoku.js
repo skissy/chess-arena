@@ -140,10 +140,18 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
+const NICK_POOL = [
+  '公园棋王', '街边老炮', '五子连珠', '天元开局', '堵你活三', '连五就收工',
+  '三三禁手', '落子无悔', '悔棋大师', '观棋不语', '长考型选手', '随手一步',
+  '不服再来', '一子定乾坤', '半夜下棋人', '佛系棋手', '硬核老棋迷', '菜鸟求轻虐',
+  '专治各种不服', '输棋不输嘴', '赢棋靠运气', '想三步再说', '棋盘扫地僧',
+  '隔壁棋摊王', '横着连竖着连', '四四也能赢', '堵不住的活三', '爱下天元的人',
+];
+
 function nick() {
   let n = localStorage.getItem('gomoku.nick');
-  if (!n) {
-    n = '棋友' + Math.floor(100 + Math.random() * 900);
+  if (!n || /^棋友\d{3}$/.test(n)) {
+    n = NICK_POOL[Math.floor(Math.random() * NICK_POOL.length)];
     localStorage.setItem('gomoku.nick', n);
   }
   return n;
