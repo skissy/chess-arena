@@ -456,8 +456,14 @@ select.input option {
 }
 .hint strong { color: var(--accent); }
 
-.actions { display: flex; gap: 8px; margin-top: 10px; }
-.actions .btn { flex: 1; }
+.actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.actions .btn { width: 100%; padding: 0 8px; }
+.actions .btn-wide { grid-column: 1 / -1; }
 
 .spectators { border-top: 1px solid var(--line); padding-top: 14px; }
 .spectator-head {
