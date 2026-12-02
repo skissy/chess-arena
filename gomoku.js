@@ -131,6 +131,10 @@ function createRoom(name, hostName, opts = {}) {
     if (room.turn === aiColor) scheduleAIMove(room);
   }
 
+  room.hostToken = mode === 'ai'
+    ? (room.players[humanColor] ? room.players[humanColor].token : null)
+    : (room.players.b ? room.players.b.token : null);
+
   rooms.set(id, room);
   return room;
 }
@@ -233,6 +237,8 @@ function snapshot(room, viewerToken) {
     chat: room.chat.slice(-40),
     rematch: room.rematch.slice(),
     myColor,
+    canDelete: !!viewerToken && viewerToken === room.hostToken
+      && (room.status !== 'playing' || room.mode === 'ai'),
     serverNow: Date.now(),
   };
 }
@@ -546,10 +552,10 @@ async function handleGomokuApi(req, res, pathname, query) {
 
   if (sub === 'delete' && req.method === 'POST') {
     const viewer = String(body.token || '');
-    if (!room.players.b || room.players.b.token !== viewer) {
+    if (!room.hostToken || room.hostToken !== viewer) {
       return json(res, 403, { ok: false, error: '只有创建者可以删除棋室' });
     }
-    if (room.status === 'playing') {
+    if (room.status === 'playing' && room.mode !== 'ai') {
       return json(res, 409, { ok: false, error: '对局进行中，无法删除' });
     }
     pushChat(room, 'sys', '系统', '创建者已解散棋室');

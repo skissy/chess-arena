@@ -6,9 +6,6 @@
   box-shadow: 0 6px 18px rgba(160, 180, 205, 0.28);
 }
 
-.topbar-right { align-items: center; }
-.topbar-home { display: inline-flex; align-items: center; text-decoration: none; }
-
 .avatar.white {
   background: linear-gradient(150deg, #ffffff, #c8d2df);
   color: #25313f;

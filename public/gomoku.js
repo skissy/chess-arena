@@ -356,10 +356,8 @@ function applyState(st) {
     showJoinOverlay(st);
   }
 
-  // 解散按钮：仅创建者（黑方 token 匹配）且对局未进行时显示
-  const hostToken = st.players && st.players.b && st.players.b.token;
-  const hostIsMe = hostToken && hostToken === S.token;
-  $('deleteBtn').style.display = (hostIsMe && st.status !== 'playing') ? '' : 'none';
+  // 解散按钮：由服务端按创建者身份与对局状态下发
+  $('deleteBtn').style.display = st.canDelete ? '' : 'none';
 
   $('roomTitle').textContent = st.name;
   const chip = $('roomStatus');
