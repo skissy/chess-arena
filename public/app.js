@@ -147,6 +147,7 @@ const S = {
   joined: false,
   clockTimer: null,
   lastRoomsAt: 0,
+  undoPromptAt: 0,
 };
 
 /* ---------------- 基础工具 ---------------- */
@@ -166,7 +167,7 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
-function confirmDialog(title, message, confirmText = '确定') {
+function confirmDialog(title, message, confirmText = '确定', cancelText = '取消') {
   return new Promise((resolve) => {
     const modal = $('confirmModal');
     const okBtn = $('confirmOk');
@@ -174,6 +175,7 @@ function confirmDialog(title, message, confirmText = '确定') {
     $('confirmTitle').textContent = title;
     $('confirmMessage').textContent = message;
     okBtn.textContent = confirmText;
+    cancelBtn.textContent = cancelText;
     modal.classList.remove('hidden');
     okBtn.focus();
 
@@ -430,12 +432,27 @@ function applyState(st) {
   renderHint(st);
   renderBanner(st);
   renderButtons(st);
+  maybeAskUndo(st);
   renderMoveLog(st);
   appendChat(st.chat || [], firstState);
   updateSpecList(st);
   scheduleDraw();
 
   if (prevMy !== st.myColor) S.sel = null;
+}
+
+/** 对手发起悔棋时自动弹出确认框，同一请求只弹一次 */
+function maybeAskUndo(st) {
+  const pending = st.undo && st.undo.pending;
+  if (!pending) {
+    S.undoPromptAt = 0;
+    return;
+  }
+  if (!pending.canRespond || S.undoPromptAt === pending.at) return;
+  S.undoPromptAt = pending.at;
+  const name = (st.players[pending.by] && st.players[pending.by].name) || '对方';
+  confirmDialog('悔棋请求', `${name} 想悔棋，是否同意回退到对方走棋前？`, '同意', '拒绝')
+    .then((ok) => postAction('undo', { action: ok ? 'accept' : 'reject' }));
 }
 
 function renderSeats(st) {
@@ -507,9 +524,19 @@ function renderBanner(st) {
 function renderButtons(st) {
   const resign = $('resignBtn');
   const rematch = $('rematchBtn');
+  const undo = $('undoBtn');
   const isPlayer = st.myColor === 'r' || st.myColor === 'b';
   resign.disabled = !(isPlayer && st.status === 'playing');
   rematch.disabled = !(isPlayer && st.status === 'over');
+
+  const u = st.undo || { remaining: 0 };
+  if (u.pending && u.pending.mine) {
+    undo.textContent = '等待对方同意…';
+    undo.disabled = true;
+  } else {
+    undo.textContent = u.remaining > 0 ? `悔棋 (剩 ${u.remaining})` : '悔棋';
+    undo.disabled = !u.canRequest;
+  }
 
   const voted = (st.rematch || []).includes(st.myColor);
   if (st.status === 'over' && isPlayer && (st.players.r && st.players.b) && voted) {
@@ -1302,10 +1329,18 @@ function bind() {
   $('chatForm').addEventListener('submit', sendChat);
 
   $('resignBtn').addEventListener('click', async () => {
-    if (!confirm('确定认输吗？')) return;
+    const ok = await confirmDialog('认输', '确定认输吗？本局将判对方获胜。', '确定认输');
+    if (!ok) return;
     await postAction('resign');
   });
   $('rematchBtn').addEventListener('click', () => postAction('rematch'));
+  $('undoBtn').addEventListener('click', async () => {
+    const u = S.room && S.room.undo;
+    if (!u || !u.canRequest) return;
+    const ok = await confirmDialog('悔棋', '悔棋会撤销你最近一手；若对方已经应手，也会一并撤销。每人每局限 3 次。', '确认悔棋');
+    if (!ok) return;
+    await postAction('undo', { action: 'request' });
+  });
 
   $('inviteBtn').addEventListener('click', async () => {
     const url = location.origin + location.pathname + '#r=' + (S.roomId || '');

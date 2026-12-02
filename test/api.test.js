@@ -67,6 +67,66 @@ test('Gomoku promotion and ordered winning line work through the API', async () 
   assert.deepStrictEqual(final.data.state.winLine, [[3,7],[4,7],[5,7],[6,7],[7,7]]);
 });
 
+test('AI undo applies immediately and is limited to three uses', async () => {
+  const created = await post('/api/rooms', { name: 'human', mode: 'ai', humanColor: 'r' });
+  const id = created.data.roomId;
+  const token = created.data.token;
+  for (let i = 0; i < 3; i += 1) {
+    const moved = await post(`/api/rooms/${id}/move`, { token, from: [7, 1], to: [7, 4] });
+    assert.equal(moved.status, 200);
+    const undone = await post(`/api/rooms/${id}/undo`, { token, action: 'request' });
+    assert.equal(undone.status, 200);
+    assert.equal(undone.data.state.moveCount, 0);
+    assert.equal(undone.data.state.undo.remaining, 2 - i);
+  }
+  await post(`/api/rooms/${id}/move`, { token, from: [7, 1], to: [7, 4] });
+  const fourth = await post(`/api/rooms/${id}/undo`, { token, action: 'request' });
+  assert.equal(fourth.status, 400);
+});
+
+test('multiplayer undo requires opponent approval', async () => {
+  const created = await post('/api/rooms', { name: 'red' });
+  const id = created.data.roomId;
+  const joined = await post(`/api/rooms/${id}/join`, { name: 'black', seat: 'b' });
+  const redToken = created.data.token;
+  const blackToken = joined.data.token;
+
+  await post(`/api/rooms/${id}/move`, { token: redToken, from: [7, 1], to: [7, 4] });
+  await post(`/api/rooms/${id}/move`, { token: blackToken, from: [2, 1], to: [2, 4] });
+
+  const requested = await post(`/api/rooms/${id}/undo`, { token: redToken, action: 'request' });
+  assert.equal(requested.status, 200);
+  assert.equal(requested.data.state.undo.pending.by, 'r');
+  assert.equal(requested.data.state.undo.pending.canRespond, false);
+
+  const rejected = await post(`/api/rooms/${id}/undo`, { token: blackToken, action: 'reject' });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.data.state.moveCount, 2);
+  assert.equal(rejected.data.state.undo.pending, null);
+
+  await post(`/api/rooms/${id}/undo`, { token: redToken, action: 'request' });
+  const accepted = await post(`/api/rooms/${id}/undo`, { token: blackToken, action: 'accept' });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.data.state.moveCount, 0);
+  assert.equal(accepted.data.state.turn, 'r');
+  const redView = await request(`/api/rooms/${id}/sync?token=${redToken}`);
+  assert.equal(redView.data.state.undo.remaining, 2);
+});
+
+test('a new move cancels a pending undo request', async () => {
+  const created = await post('/api/rooms', { name: 'red' });
+  const id = created.data.roomId;
+  const joined = await post(`/api/rooms/${id}/join`, { name: 'black', seat: 'b' });
+  const redToken = created.data.token;
+  const blackToken = joined.data.token;
+
+  await post(`/api/rooms/${id}/move`, { token: redToken, from: [7, 1], to: [7, 4] });
+  await post(`/api/rooms/${id}/undo`, { token: redToken, action: 'request' });
+  const moved = await post(`/api/rooms/${id}/move`, { token: blackToken, from: [2, 1], to: [2, 4] });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.data.state.undo.pending, null);
+});
+
 test('spectator count is bounded', async () => {
   const created = await post('/api/rooms', { name: 'host' });
   const id = created.data.roomId;

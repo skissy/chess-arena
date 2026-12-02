@@ -25,6 +25,9 @@ const MAX_ROOMS = 300;
 const MAX_CHAT = 60;
 const MAX_MOVES = 400;
 const MAX_SPECTATORS = 50;
+const UNDO_LIMIT = 3;                   // 每人每局悔棋次数
+const MAX_UNDO = 200;                   // 快照上限
+const UNDO_WAIT_MS = 30 * 1000;         // 多人悔棋请求有效期
 
 /* ------------------------------------------------------------------ */
 /* 房间状态                                                            */
@@ -112,6 +115,9 @@ function createRoom(name, hostName, opts = {}) {
     turnStartedAt: Date.now(),
     rematch: [],
     seq: 1,
+    undoStack: [],
+    undoUsed: { b: 0, w: 0 },
+    undoRequest: null,
     mode,           // 'multi' | 'ai'
     aiLevel,
     aiTimer: null,
@@ -197,6 +203,12 @@ function timeLeft(room) {
 
 function snapshot(room, viewerToken) {
   const myColor = roleOf(room, viewerToken) || 'spec';
+  if (room.undoRequest
+    && (room.status !== 'playing' || Date.now() > room.undoRequest.deadline)) room.undoRequest = null;
+  const isPlayer = myColor === 'b' || myColor === 'w';
+  const undoRemaining = isPlayer ? Math.max(0, UNDO_LIMIT - (room.undoUsed[myColor] || 0)) : 0;
+  const hasMyMove = isPlayer && room.undoStack.some((entry) => entry.turn === myColor);
+  const undoRequest = room.undoRequest;
 
   const specNames = [];
   for (const s of room.spectators.values()) if (isOnline(s)) specNames.push(s.name);
@@ -239,6 +251,18 @@ function snapshot(room, viewerToken) {
     myColor,
     canDelete: !!viewerToken && viewerToken === room.hostToken
       && (room.status !== 'playing' || room.mode === 'ai'),
+    undo: {
+      remaining: undoRemaining,
+      canRequest: isPlayer && room.status === 'playing' && undoRemaining > 0
+        && !undoRequest && hasMyMove,
+      pending: undoRequest ? {
+        by: undoRequest.by,
+        at: undoRequest.at,
+        deadline: undoRequest.deadline,
+        mine: undoRequest.by === myColor,
+        canRespond: isPlayer && undoRequest.by !== myColor,
+      } : null,
+    },
     serverNow: Date.now(),
   };
 }
@@ -271,6 +295,9 @@ function resetGame(room) {
   room.lastMove = null;
   room.turnStartedAt = Date.now();
   room.rematch = [];
+  room.undoStack = [];
+  room.undoUsed = { b: 0, w: 0 };
+  room.undoRequest = null;
   if (room.mode === 'ai' && room.players[room.turn]?.isAI) scheduleAIMove(room);
 }
 
@@ -297,6 +324,49 @@ function findWin(board, x, y, color) {
   return null;
 }
 
+/** 落子前压入完整局面快照，供悔棋回退 */
+function pushUndoSnapshot(room) {
+  room.undoStack.push({
+    board: room.board.map((row) => row.slice()),
+    turn: room.turn,
+    lastMove: room.lastMove,
+    moveCount: room.moveCount,
+    status: room.status,
+    winner: room.winner,
+    endReason: room.endReason,
+    winLine: room.winLine,
+    turnStartedAt: room.turnStartedAt,
+  });
+  if (room.undoStack.length > MAX_UNDO) room.undoStack.shift();
+}
+
+/** 悔棋：回退到该方最近一手之前，必要时连同对手应手一并撤销 */
+function undoFor(room, color) {
+  let idx = -1;
+  for (let i = room.undoStack.length - 1; i >= 0; i -= 1) {
+    if (room.undoStack[i].turn === color) { idx = i; break; }
+  }
+  if (idx < 0) return '你还没有落过子，无法悔棋';
+
+  const removed = room.undoStack.length - idx;
+  const snap = room.undoStack[idx];
+  room.board = snap.board;
+  if (removed > 0) room.moves.splice(Math.max(0, room.moves.length - removed), removed);
+  room.moveCount = snap.moveCount;
+  room.turn = snap.turn;
+  room.lastMove = snap.lastMove;
+  room.status = 'playing';
+  room.winner = null;
+  room.endReason = '';
+  room.winLine = null;
+  room.undoStack.length = idx;
+  room.undoUsed[color] = (room.undoUsed[color] || 0) + 1;
+  room.undoRequest = null;
+  room.turnStartedAt = Date.now();
+  cancelAITimer(room);
+  return null;
+}
+
 function applyMove(room, color, x, y) {
   if (room.status !== 'playing') return '对局尚未开始或已结束';
   if (room.turn !== color) return '还没轮到你落子';
@@ -304,6 +374,9 @@ function applyMove(room, color, x, y) {
     return '坐标不合法';
   }
   if (room.board[y][x]) return '这里已经有棋子了';
+
+  pushUndoSnapshot(room);
+  room.undoRequest = null;
 
   room.board[y][x] = color;
   const notation = coordName(x, y);
@@ -526,6 +599,7 @@ async function handleGomokuApi(req, res, pathname, query) {
     room.winner = winner;
     room.endReason = 'resign';
     room.winLine = null;
+    room.undoRequest = null;
     pushChat(room, 'sys', '系统', `${room.players[color].name} 认输，${room.players[winner].name} 获胜`);
     bump(room);
     return json(res, 200, { ok: true, state: snapshot(room, viewer) });
@@ -545,6 +619,57 @@ async function handleGomokuApi(req, res, pathname, query) {
       resetGame(room);
       pushChat(room, 'sys', '系统', '双方已就绪，新的一局开始');
     }
+    bump(room);
+    return json(res, 200, { ok: true, state: snapshot(room, viewer) });
+  }
+
+  if (sub === 'undo' && req.method === 'POST') {
+    const viewer = String(body.token || '');
+    touch(room, viewer);
+    const color = roleOf(room, viewer);
+    if (color !== 'b' && color !== 'w') return json(res, 403, { ok: false, error: '观战者不能悔棋' });
+    if (room.status !== 'playing') return json(res, 400, { ok: false, error: '当前没有进行中的对局' });
+    const action = body.action === 'accept' || body.action === 'reject' ? body.action : 'request';
+
+    if (action === 'request') {
+      if ((room.undoUsed[color] || 0) >= UNDO_LIMIT) {
+        return json(res, 400, { ok: false, error: '本局悔棋次数已用完' });
+      }
+      if (room.mode === 'ai') {
+        const err = undoFor(room, color);
+        if (err) return json(res, 400, { ok: false, error: err });
+        pushChat(room, 'sys', '系统', `${room.players[color].name} 悔棋，回退一手`);
+        bump(room);
+        return json(res, 200, { ok: true, state: snapshot(room, viewer) });
+      }
+      if (room.undoRequest) return json(res, 409, { ok: false, error: '已有待处理的悔棋请求' });
+      if (!room.undoStack.some((entry) => entry.turn === color)) {
+        return json(res, 400, { ok: false, error: '你还没有落过子，无法悔棋' });
+      }
+      const now = Date.now();
+      room.undoRequest = { by: color, at: now, deadline: now + UNDO_WAIT_MS };
+      pushChat(room, 'sys', '系统', `${room.players[color].name} 请求悔棋，等待对方同意`);
+      bump(room);
+      return json(res, 200, { ok: true, state: snapshot(room, viewer) });
+    }
+
+    const pending = room.undoRequest;
+    if (!pending) return json(res, 400, { ok: false, error: '没有待处理的悔棋请求' });
+    if (pending.by === color) return json(res, 400, { ok: false, error: '不能处理自己发起的悔棋请求' });
+    if (Date.now() > pending.deadline) {
+      room.undoRequest = null;
+      bump(room);
+      return json(res, 400, { ok: false, error: '悔棋请求已超时' });
+    }
+    if (action === 'reject') {
+      room.undoRequest = null;
+      pushChat(room, 'sys', '系统', `${room.players[color].name} 拒绝了悔棋请求`);
+      bump(room);
+      return json(res, 200, { ok: true, state: snapshot(room, viewer) });
+    }
+    const err = undoFor(room, pending.by);
+    if (err) return json(res, 400, { ok: false, error: err });
+    pushChat(room, 'sys', '系统', `${room.players[color].name} 同意悔棋，回退到上一手`);
     bump(room);
     return json(res, 200, { ok: true, state: snapshot(room, viewer) });
   }
@@ -620,6 +745,7 @@ module.exports = {
   findWin,
   createRoom,
   applyMove,
+  undoFor,
   startMaintenance,
   stopMaintenance,
 };
