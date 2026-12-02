@@ -301,7 +301,6 @@ function enterRoom(roomId) {
 
   requestAnimationFrame(() => {
     resizeCanvas();
-    drawBoard();
   });
 }
 
@@ -383,7 +382,7 @@ function applyState(st) {
   renderMoveLog(st);
   appendChat(st.chat || [], firstState);
   updateSpecList(st);
-  drawBoard();
+  scheduleDraw();
 
   if (prevMy !== st.myColor) S.sel = null;
 }
@@ -618,10 +617,31 @@ async function postAction(action, body) {
 
 async function sendMove(from, to) {
   if (S.busy) return;
+  const st = S.room;
+  if (!st) return;
+  // 乐观更新：本地立即落子，服务端 state 回来校正
+  const piece = st.board[from[0]][from[1]];
+  if (!piece) return;
   S.busy = true;
   S.sel = null;
-  drawBoard();
-  await postAction('move', { from, to });
+  const prevTo = st.board[to[0]][to[1]];
+  st.board[to[0]][to[1]] = piece;
+  st.board[from[0]][from[1]] = null;
+  st.lastMove = { from, to, text: '' };
+  st.moveCount += 1;
+  st.turn = st.turn === 'r' ? 'b' : 'r';
+  scheduleDraw();
+
+  const ok = await postAction('move', { from, to });
+  // 若服务端拒绝，回滚本地
+  if (!ok) {
+    st.board[from[0]][from[1]] = piece;
+    st.board[to[0]][to[1]] = prevTo;
+    st.lastMove = null;
+    st.moveCount -= 1;
+    st.turn = st.turn === 'r' ? 'b' : 'r';
+    scheduleDraw();
+  }
   S.busy = false;
 }
 
@@ -738,6 +758,15 @@ const canvas = $('boardCanvas');
 const ctx = canvas.getContext('2d');
 const geo = { w: 0, h: 0, cell: 0, ox: 0, oy: 0 };
 
+/* ---------- 离屏缓存 ---------- */
+let bgCache = null;        // 棋盘底图（底色/木纹/格线/河界/兵炮位）
+let bgCacheKey = '';       // 缓存命中 key: skin+w+h+cell
+let pieceCache = null;     // 棋子 sprite 映射：{ rK: canvas, bK: canvas, ... }
+let pieceCacheKey = '';    // 缓存命中 key: skin+cell
+let needDraw = false;      // 脏标记
+let rafScheduled = false;
+let checkAnimRAF = 0;      // 将军脉冲 rAF handle
+
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
@@ -752,122 +781,71 @@ function resizeCanvas() {
   geo.cell = cell;
   geo.ox = (rect.width - cell * 8) / 2;
   geo.oy = (rect.height - cell * 9) / 2;
-  drawBoard();
+
+  bgCache = null;
+  pieceCache = null;
+  bgCacheKey = '';
+  pieceCacheKey = '';
+  scheduleDraw();
 }
 
-function roundRect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
+function roundRectOn(g, x, y, w, h, r) {
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
 }
+function roundRect(x, y, w, h, r) { roundRectOn(ctx, x, y, w, h, r); }
 
 function px(c) { return geo.ox + c * geo.cell; }
 function py(r) { return geo.oy + r * geo.cell; }
 
+function scheduleDraw() {
+  needDraw = true;
+  if (rafScheduled) return;
+  rafScheduled = true;
+  requestAnimationFrame(() => {
+    rafScheduled = false;
+    if (!needDraw) return;
+    needDraw = false;
+    drawBoard();
+    // 将军脉冲 rAF 循环
+    const st = S.room;
+    if (st && st.check && st.status === 'playing') {
+      checkAnimRAF = requestAnimationFrame(checkAnimTick);
+    } else {
+      cancelAnimationFrame(checkAnimRAF);
+    }
+  });
+}
+
+function checkAnimTick() {
+  const st = S.room;
+  if (!st || !st.check || st.status !== 'playing') return;
+  // 只重绘将军光圈区域 —— 最小化重绘：完整重绘在 rAF 中也没问题
+  // 这里简单地整个棋盘再画一遍，因为棋子也有动画但暂不处理
+  needDraw = false;
+  drawBoard();
+  checkAnimRAF = requestAnimationFrame(checkAnimTick);
+}
+
 function drawBoard() {
   const { w, h, cell } = geo;
   if (!w || !h || !cell) return;
-  ctx.clearRect(0, 0, w, h);
-  const pal = skin().board;
 
-  // 棋盘底色
-  const bg = ctx.createLinearGradient(0, 0, w * 0.6, h);
-  bg.addColorStop(0, pal.bg[0]);
-  bg.addColorStop(0.5, pal.bg[1]);
-  bg.addColorStop(1, pal.bg[2]);
-  roundRect(0, 0, w, h, 16);
-  ctx.fillStyle = bg;
-  ctx.fill();
-
-  // 木纹
-  ctx.save();
-  ctx.globalAlpha = 1;
-  ctx.strokeStyle = pal.grain;
-  ctx.lineWidth = 1;
-  for (let i = 0; i < 22; i++) {
-    const y = (i / 22) * h + ((i * 37) % 13);
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.bezierCurveTo(w * 0.32, y + 7, w * 0.62, y - 8, w, y + 3);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 外框
-  const m = cell * 0.6;
-  ctx.strokeStyle = pal.border;
-  ctx.lineWidth = Math.max(2, cell * 0.045);
-  ctx.strokeRect(geo.ox - m, geo.oy - m, cell * 8 + m * 2, cell * 9 + m * 2);
-  ctx.strokeStyle = pal.border2;
-  ctx.lineWidth = Math.max(1, cell * 0.02);
-  ctx.strokeRect(geo.ox - m * 0.62, geo.oy - m * 0.62, cell * 8 + m * 1.24, cell * 9 + m * 1.24);
-
-  // 格线
-  ctx.strokeStyle = pal.line;
-  ctx.lineWidth = Math.max(1, cell * 0.018);
-  ctx.beginPath();
-  for (let r = 0; r < 10; r++) {
-    ctx.moveTo(px(0), py(r));
-    ctx.lineTo(px(8), py(r));
-  }
-  for (let c = 0; c < 9; c++) {
-    if (c === 0 || c === 8) {
-      ctx.moveTo(px(c), py(0));
-      ctx.lineTo(px(c), py(9));
-    } else {
-      ctx.moveTo(px(c), py(0));
-      ctx.lineTo(px(c), py(4));
-      ctx.moveTo(px(c), py(5));
-      ctx.lineTo(px(c), py(9));
-    }
-  }
-  ctx.stroke();
-
-  // 九宫格斜线
-  ctx.beginPath();
-  ctx.moveTo(px(3), py(0)); ctx.lineTo(px(5), py(2));
-  ctx.moveTo(px(5), py(0)); ctx.lineTo(px(3), py(2));
-  ctx.moveTo(px(3), py(7)); ctx.lineTo(px(5), py(9));
-  ctx.moveTo(px(5), py(7)); ctx.lineTo(px(3), py(9));
-  ctx.stroke();
-
-  // 楚河汉界
-  ctx.save();
-  ctx.fillStyle = pal.river;
-  ctx.font = `600 ${Math.round(cell * 0.52)}px "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", "Noto Serif CJK TC", serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('楚  河', px(2), py(4.5));
-  ctx.fillText('漢  界', px(6), py(4.5));
-  ctx.restore();
-
-  // 兵炮位标记
-  const marks = [[1, 2], [7, 2], [1, 7], [7, 7]];
-  ctx.save();
-  ctx.strokeStyle = pal.mark;
-  ctx.lineWidth = Math.max(1, cell * 0.016);
-  for (const [c, r] of marks) {
-    const x = px(c);
-    const y = py(r);
-    const s = cell * 0.09;
-    for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
-      ctx.beginPath();
-      ctx.moveTo(x + dx * s * 2.6, y + dy * s * 1.4);
-      ctx.lineTo(x + dx * s * 1.4, y + dy * s * 1.4);
-      ctx.lineTo(x + dx * s * 1.4, y + dy * s * 2.6);
-      ctx.stroke();
-    }
-  }
-  ctx.restore();
+  // 1. 棋盘底图（离屏缓存）
+  const key = S.skin + '|' + w + '|' + h + '|' + cell.toFixed(1);
+  if (!bgCache || bgCacheKey !== key) buildBgCache(key);
+  ctx.drawImage(bgCache, 0, 0);
 
   const st = S.room;
   if (!st) return;
 
-  // 上一步标记
+  // 2. 上一步标记
+  const pal = skin().board;
   if (st.lastMove) {
     ctx.save();
     ctx.strokeStyle = pal.accent;
@@ -887,18 +865,23 @@ function drawBoard() {
     ctx.restore();
   }
 
-  // 棋子
+  // 3. 棋子（离屏 sprite）
+  const pKey = S.skin + '|' + cell.toFixed(1);
+  if (!pieceCache || pieceCacheKey !== pKey) buildPieceCache(pKey);
   for (let r = 0; r < 10; r++) {
     for (let c = 0; c < 9; c++) {
       const p = st.board[r][c];
-      if (p) drawPiece(r, c, p);
+      if (p) {
+        const sp = pieceCache[p];
+        if (sp) ctx.drawImage(sp, px(c) - sp.width / 2, py(r) - sp.height / 2);
+      }
     }
   }
 
-  // 可走位置提示
+  // 4. 可走位置提示 + 选中环
   if (S.sel) {
-    const key = S.sel[0] + ',' + S.sel[1];
-    const targets = (st.legal && st.legal[key]) || [];
+    const key2 = S.sel[0] + ',' + S.sel[1];
+    const targets = (st.legal && st.legal[key2]) || [];
     for (const [r, c] of targets) {
       const x = px(c);
       const y = py(r);
@@ -915,7 +898,6 @@ function drawBoard() {
         ctx.fill();
       }
     }
-    // 选中环
     const x = px(S.sel[1]);
     const y = py(S.sel[0]);
     ctx.strokeStyle = pal.select;
@@ -925,7 +907,7 @@ function drawBoard() {
     ctx.stroke();
   }
 
-  // 将军提示
+  // 5. 将军提示
   if (st.check && st.status === 'playing') {
     const kingChar = st.turn === 'r' ? 'rK' : 'bK';
     outer:
@@ -949,71 +931,199 @@ function drawBoard() {
   }
 }
 
-function drawPiece(r, c, p) {
-  const x = px(c);
-  const y = py(r);
-  const rad = geo.cell * 0.44;
-  const sk = skin().pieces[p[0]];
+/* ---------- 棋盘底图缓存（静态元素） ---------- */
+function buildBgCache(key) {
+  const { w, h, cell } = geo;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const off = document.createElement('canvas');
+  off.width = Math.round(w * dpr);
+  off.height = Math.round(h * dpr);
+  const g = off.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pal = skin().board;
 
-  // 棋子本体
-  ctx.save();
-  ctx.shadowColor = sk.glow;
-  ctx.shadowBlur = rad * 0.5;
-  ctx.shadowOffsetY = rad * 0.16;
-  const body = ctx.createRadialGradient(
-    x - rad * 0.34, y - rad * 0.42, rad * 0.08,
-    x + rad * 0.12, y + rad * 0.18, rad * 1.1
-  );
-  body.addColorStop(0, sk.body[0]);
-  body.addColorStop(0.45, sk.body[1]);
-  body.addColorStop(0.78, sk.body[2]);
-  body.addColorStop(1, sk.body[3]);
-  ctx.fillStyle = body;
-  ctx.beginPath();
-  ctx.arc(x, y, rad, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  // 底色渐变
+  const bg = g.createLinearGradient(0, 0, w * 0.6, h);
+  bg.addColorStop(0, pal.bg[0]);
+  bg.addColorStop(0.5, pal.bg[1]);
+  bg.addColorStop(1, pal.bg[2]);
+  g.save();
+  g.beginPath();
+  roundRectOn(g, 0, 0, w, h, 16);
+  g.fillStyle = bg;
+  g.fill();
+  g.restore();
 
-  // 釉面高光
-  ctx.save();
-  const gloss = ctx.createRadialGradient(
-    x - rad * 0.3, y - rad * 0.46, rad * 0.02,
-    x - rad * 0.3, y - rad * 0.46, rad * 0.92
-  );
-  const ga = sk.glossA == null ? 0.62 : sk.glossA;
-  gloss.addColorStop(0, `rgba(255, 255, 255, ${ga})`);
-  gloss.addColorStop(0.55, `rgba(255, 255, 255, ${ga * 0.16})`);
-  gloss.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  ctx.fillStyle = gloss;
-  ctx.beginPath();
-  ctx.arc(x, y, rad * 0.98, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
+  // 木纹
+  g.save();
+  g.strokeStyle = pal.grain;
+  g.lineWidth = 1;
+  for (let i = 0; i < 22; i++) {
+    const y = (i / 22) * h + ((i * 37) % 13);
+    g.beginPath();
+    g.moveTo(0, y);
+    g.bezierCurveTo(w * 0.32, y + 7, w * 0.62, y - 8, w, y + 3);
+    g.stroke();
+  }
+  g.restore();
 
-  // 双圈刻线
-  ctx.strokeStyle = sk.ring;
-  ctx.lineWidth = Math.max(1, rad * 0.07);
-  ctx.beginPath();
-  ctx.arc(x, y, rad * 0.9, 0, Math.PI * 2);
-  ctx.stroke();
+  // 外框
+  const m = cell * 0.6;
+  g.strokeStyle = pal.border;
+  g.lineWidth = Math.max(2, cell * 0.045);
+  g.strokeRect(geo.ox - m, geo.oy - m, cell * 8 + m * 2, cell * 9 + m * 2);
+  g.strokeStyle = pal.border2;
+  g.lineWidth = Math.max(1, cell * 0.02);
+  g.strokeRect(geo.ox - m * 0.62, geo.oy - m * 0.62, cell * 8 + m * 1.24, cell * 9 + m * 1.24);
 
-  ctx.strokeStyle = sk.ring2;
-  ctx.lineWidth = Math.max(0.8, rad * 0.032);
-  ctx.beginPath();
-  ctx.arc(x, y, rad * 0.78, 0, Math.PI * 2);
-  ctx.stroke();
+  // 格线
+  g.strokeStyle = pal.line;
+  g.lineWidth = Math.max(1, cell * 0.018);
+  g.beginPath();
+  for (let r = 0; r < 10; r++) {
+    g.moveTo(px(0), py(r));
+    g.lineTo(px(8), py(r));
+  }
+  for (let c = 0; c < 9; c++) {
+    if (c === 0 || c === 8) {
+      g.moveTo(px(c), py(0));
+      g.lineTo(px(c), py(9));
+    } else {
+      g.moveTo(px(c), py(0));
+      g.lineTo(px(c), py(4));
+      g.moveTo(px(c), py(5));
+      g.lineTo(px(c), py(9));
+    }
+  }
+  g.stroke();
 
-  // 阴刻字：亮边 + 主色
-  const ch = CHARS[p] || '?';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `700 ${Math.round(rad)}px "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "Songti SC", "Noto Serif CJK TC", serif`;
+  // 九宫格斜线
+  g.beginPath();
+  g.moveTo(px(3), py(0)); g.lineTo(px(5), py(2));
+  g.moveTo(px(5), py(0)); g.lineTo(px(3), py(2));
+  g.moveTo(px(3), py(7)); g.lineTo(px(5), py(9));
+  g.moveTo(px(5), py(7)); g.lineTo(px(3), py(9));
+  g.stroke();
 
-  ctx.fillStyle = sk.emboss;
-  ctx.fillText(ch, x + rad * 0.04, y + rad * 0.085);
+  // 楚河漢界
+  g.save();
+  g.fillStyle = pal.river;
+  g.font = `600 ${Math.round(cell * 0.52)}px "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", "Noto Serif CJK TC", serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillText('楚  河', px(2), py(4.5));
+  g.fillText('漢  界', px(6), py(4.5));
+  g.restore();
 
-  ctx.fillStyle = sk.text;
-  ctx.fillText(ch, x, y + rad * 0.045);
+  // 兵炮位标记
+  const marks = [[1, 2], [7, 2], [1, 7], [7, 7]];
+  g.save();
+  g.strokeStyle = pal.mark;
+  g.lineWidth = Math.max(1, cell * 0.016);
+  for (const [c, r] of marks) {
+    const x = px(c);
+    const y = py(r);
+    const s = cell * 0.09;
+    for (const [dx, dy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+      g.beginPath();
+      g.moveTo(x + dx * s * 2.6, y + dy * s * 1.4);
+      g.lineTo(x + dx * s * 1.4, y + dy * s * 1.4);
+      g.lineTo(x + dx * s * 1.4, y + dy * s * 2.6);
+      g.stroke();
+    }
+  }
+  g.restore();
+
+  bgCache = off;
+  bgCacheKey = key;
+}
+
+/* ---------- 棋子 sprite 缓存 ---------- */
+function buildPieceCache(key) {
+  const cell = geo.cell;
+  const rad = cell * 0.44;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const pieces = {};
+
+  for (const color of ['r', 'b']) {
+    const sk = skin().pieces[color];
+    for (const t of Object.keys(PIECE_NAME[color])) {
+      const pieceKey = color + t;
+      const size = Math.ceil(rad * 2.12 + 4);
+      const off = document.createElement('canvas');
+      off.width = size * dpr;
+      off.height = size * dpr;
+      const g = off.getContext('2d');
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const cx = size / 2;
+      const cy = size / 2;
+
+      // 阴影 + 本体
+      g.save();
+      g.shadowColor = sk.glow;
+      g.shadowBlur = rad * 0.5;
+      g.shadowOffsetY = rad * 0.16;
+      const body = g.createRadialGradient(
+        cx - rad * 0.34, cy - rad * 0.42, rad * 0.08,
+        cx + rad * 0.12, cy + rad * 0.18, rad * 1.1
+      );
+      body.addColorStop(0, sk.body[0]);
+      body.addColorStop(0.45, sk.body[1]);
+      body.addColorStop(0.78, sk.body[2]);
+      body.addColorStop(1, sk.body[3]);
+      g.fillStyle = body;
+      g.beginPath();
+      g.arc(cx, cy, rad, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+
+      // 高光
+      g.save();
+      const gloss = g.createRadialGradient(
+        cx - rad * 0.3, cy - rad * 0.46, rad * 0.02,
+        cx - rad * 0.3, cy - rad * 0.46, rad * 0.92
+      );
+      const ga = sk.glossA == null ? 0.62 : sk.glossA;
+      gloss.addColorStop(0, `rgba(255, 255, 255, ${ga})`);
+      gloss.addColorStop(0.55, `rgba(255, 255, 255, ${ga * 0.16})`);
+      gloss.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      g.fillStyle = gloss;
+      g.beginPath();
+      g.arc(cx, cy, rad * 0.98, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+
+      // 双圈刻线
+      g.strokeStyle = sk.ring;
+      g.lineWidth = Math.max(1, rad * 0.07);
+      g.beginPath();
+      g.arc(cx, cy, rad * 0.9, 0, Math.PI * 2);
+      g.stroke();
+
+      g.strokeStyle = sk.ring2;
+      g.lineWidth = Math.max(0.8, rad * 0.032);
+      g.beginPath();
+      g.arc(cx, cy, rad * 0.78, 0, Math.PI * 2);
+      g.stroke();
+
+      // 文字
+      const ch = color + t in CHARS ? CHARS[color + t] : CHARS[pieceKey] || '?';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = `700 ${Math.round(rad)}px "Kaiti SC", "STKaiti", "KaiTi", "BiauKai", "Songti SC", "Noto Serif CJK TC", serif`;
+
+      g.fillStyle = sk.emboss;
+      g.fillText(ch, cx + rad * 0.04, cy + rad * 0.085);
+
+      g.fillStyle = sk.text;
+      g.fillText(ch, cx, cy + rad * 0.045);
+
+      pieces[pieceKey] = off;
+    }
+  }
+
+  pieceCache = pieces;
+  pieceCacheKey = key;
 }
 
 function hitTest(clientX, clientY) {
@@ -1033,7 +1143,7 @@ canvas.addEventListener('click', (e) => {
   const st = S.room;
   if (!st || S.busy) return;
   const hit = hitTest(e.clientX, e.clientY);
-  if (!hit) { S.sel = null; drawBoard(); return; }
+  if (!hit) { S.sel = null; scheduleDraw(); return; }
   const [r, c] = hit;
   const my = st.myColor;
 
@@ -1058,11 +1168,11 @@ canvas.addEventListener('click', (e) => {
   }
   if (target && target[0] === my) {
     S.sel = [r, c];
-    drawBoard();
+    scheduleDraw();
     return;
   }
   S.sel = null;
-  drawBoard();
+  scheduleDraw();
 });
 
 /* ============================================================
@@ -1072,6 +1182,10 @@ function setSkin(id) {
   if (!SKINS[id]) return;
   S.skin = id;
   localStorage.setItem('chess.skin', id);
+  bgCache = null;
+  pieceCache = null;
+  bgCacheKey = '';
+  pieceCacheKey = '';
   applySkin();
 }
 
@@ -1084,9 +1198,8 @@ function applySkin() {
       b.classList.toggle('active', b.dataset.skin === S.skin);
     });
   }
-  drawBoard();
+  scheduleDraw();
 }
-
 function renderSkinPicker() {
   const el = $('skinPicker');
   if (!el) return;
@@ -1158,10 +1271,6 @@ function bind() {
   setInterval(() => {
     if (S.view === 'lobby') loadRooms();
   }, 3500);
-
-  setInterval(() => {
-    if (S.view === 'room' && S.room && S.room.status === 'playing') drawBoard();
-  }, 400);
 }
 
 function start() {
