@@ -424,7 +424,8 @@ function scheduleAIChessMove(room) {
   if (!room.players[room.turn]?.isAI) return;
   if (room.aiTimer) { clearTimeout(room.aiTimer); room.aiTimer = null; }
 
-  const thinkMs = room.aiLevel === 'easy' ? 600 : room.aiLevel === 'normal' ? 1200 : 1800;
+  const thinkMsMap = { easy: 600, normal: 1200, hard: 1800, expert: 2500 };
+  const thinkMs = thinkMsMap[room.aiLevel] ?? 1200;
   room.aiTimer = setTimeout(() => {
     room.aiTimer = null;
     if (room.status !== 'playing') return;
@@ -720,7 +721,7 @@ async function handleApi(req, res, pathname, query) {
     if (rooms.size >= MAX_ROOMS) return json(res, 503, { ok: false, error: '棋室数量已达上限，请稍后再试' });
     const hostName = cleanName(body.name, '红方棋手');
     const mode = body.mode === 'ai' ? 'ai' : 'multi';
-    const aiLevel = ['easy', 'normal', 'hard'].includes(body.aiLevel) ? body.aiLevel : 'normal';
+    const aiLevel = ['easy', 'normal', 'hard', 'expert'].includes(body.aiLevel) ? body.aiLevel : 'normal';
     const humanColor = ['r', 'b'].includes(body.humanColor) ? body.humanColor : 'r';
     const room = createRoom(body.roomName, hostName, { mode, aiLevel, humanColor });
     const resp = {

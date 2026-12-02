@@ -1,14 +1,24 @@
 'use strict';
 
 /**
- * 五子棋 AI —— 评分系统 + alpha-beta 搜索
- * 零依赖，纯 Node.js 模块
- * 难度：easy（贪心）/ normal（深度 2）/ hard（深度 3）
+ * 五子棋 AI —— 评分系统 + Alpha-Beta + 置换表
+ *
+ * 难度分级：
+ *   easy   贪心 + 40% 随机扰动                      —— 纯新手
+ *   normal Alpha-Beta 深度 2，候选 10               —— 基本会下棋
+ *   hard   Alpha-Beta 深度 3，候选 14               —— 认真下的玩家
+ *   expert Alpha-Beta 深度 4 + 置换表，候选 18      —— 挑战高手
  */
 
 const SIZE = 15;
 
-// 棋型评分
+const LEVEL_CONFIG = {
+  easy:   { depth: 0, candidates: 12, randomness: 0.40, useTT: false },
+  normal: { depth: 2, candidates: 10, randomness: 0,    useTT: false },
+  hard:   { depth: 3, candidates: 14, randomness: 0,    useTT: false },
+  expert: { depth: 4, candidates: 18, randomness: 0,    useTT: true  },
+};
+
 const SHAPE = {
   FIVE: 1000000,
   LIVE_FOUR: 100000,
@@ -32,30 +42,30 @@ function cloneBoard(b) {
   return b.map((row) => row.slice());
 }
 
-/** 在 board 上 (x,y) 落 color，返回该点的形状分数 */
+function boardKey(board, turn) {
+  return turn + ':' + JSON.stringify(board);
+}
+
+/* ------------------------------------------------------------------ */
+/* 棋型评分                                                             */
+/* ------------------------------------------------------------------ */
+
 function pointScore(board, x, y, color) {
   const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
   let total = 0;
-
   for (const [dx, dy] of dirs) {
     let count = 1;
-    let block1 = false;
-    let block2 = false;
-
-    // 正方向
+    let block1 = false, block2 = false;
     let cx = x + dx, cy = y + dy;
     while (cx >= 0 && cx < SIZE && cy >= 0 && cy < SIZE && board[cy][cx] === color) {
       count++; cx += dx; cy += dy;
     }
     if (cx < 0 || cx >= SIZE || cy < 0 || cy >= SIZE || board[cy][cx] === other(color)) block1 = true;
-
-    // 负方向
     cx = x - dx; cy = y - dy;
     while (cx >= 0 && cx < SIZE && cy >= 0 && cy < SIZE && board[cy][cx] === color) {
       count++; cx -= dx; cy -= dy;
     }
     if (cx < 0 || cx >= SIZE || cy < 0 || cy >= SIZE || board[cy][cx] === other(color)) block2 = true;
-
     total += shapeScore(count, block1, block2);
   }
   return total;
@@ -72,11 +82,9 @@ function shapeScore(count, block1, block2) {
   return 0;
 }
 
-/** 局面整体评分：己方 - 敌方（带权重） */
 function evaluate(board, me) {
   const opp = other(me);
-  let myScore = 0;
-  let oppScore = 0;
+  let myScore = 0, oppScore = 0;
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
       const c = board[y][x];
@@ -84,11 +92,13 @@ function evaluate(board, me) {
       else if (c === opp) oppScore += pointScore(board, x, y, opp);
     }
   }
-  // 防守权重略高
   return myScore - oppScore * 1.1;
 }
 
-/** 获取候选落子点：仅取已有棋子周围 2 格内的空点 */
+/* ------------------------------------------------------------------ */
+/* 候选点生成                                                           */
+/* ------------------------------------------------------------------ */
+
 function candidates(board) {
   const seen = new Set();
   const result = [];
@@ -109,24 +119,29 @@ function candidates(board) {
       }
     }
   }
-  if (!hasAny) return [[7, 7]]; // 空盘落天元
+  if (!hasAny) return [[7, 7]];
   return result;
 }
 
-/** 排序候选点：简单评估后取前 N 个 */
 function rankCandidates(board, color, limit = 12) {
   const cands = candidates(board);
+  const opp = other(color);
   const scored = cands.map(([x, y]) => {
     board[y][x] = color;
-    const s = pointScore(board, x, y, color);
+    const attack = pointScore(board, x, y, color);
+    board[y][x] = opp;
+    const defend = pointScore(board, x, y, opp);
     board[y][x] = null;
-    return { x, y, s };
+    return { x, y, s: attack + defend * 0.9 };
   });
   scored.sort((a, b) => b.s - a.s);
   return scored.slice(0, limit).map((p) => [p.x, p.y]);
 }
 
-/** 快速胜负检查 */
+/* ------------------------------------------------------------------ */
+/* 胜负判断                                                             */
+/* ------------------------------------------------------------------ */
+
 function isWin(board, x, y, color) {
   const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
   for (const [dx, dy] of dirs) {
@@ -142,31 +157,90 @@ function isWin(board, x, y, color) {
   return false;
 }
 
-// Alpha-Beta 搜索
-function alphaBeta(board, depth, alpha, beta, color, me) {
-  // 终止：搜索深度用完
+/* ------------------------------------------------------------------ */
+/* 置换表                                                               */
+/* ------------------------------------------------------------------ */
+
+const TT_FLAG = { EXACT: 0, LOWER: 1, UPPER: 2 };
+
+class TranspositionTable {
+  constructor(maxSize = 60000) {
+    this.maxSize = maxSize;
+    this.map = new Map();
+  }
+  get(k) { return this.map.get(k) || null; }
+  put(k, score, depth, flag, bestMove) {
+    const ex = this.map.get(k);
+    if (ex && ex.depth > depth) return;
+    this.map.set(k, { score, depth, flag, bestMove });
+    if (this.map.size > this.maxSize) {
+      const half = this.map.size >> 1;
+      let i = 0;
+      for (const mk of this.map.keys()) { this.map.delete(mk); if (++i >= half) break; }
+    }
+  }
+  clear() { this.map.clear(); }
+}
+
+/* ------------------------------------------------------------------ */
+/* Alpha-Beta                                                          */
+/* ------------------------------------------------------------------ */
+
+function alphaBeta(board, depth, alpha, beta, color, me, tt, ply) {
+  const opp = other(color);
+  const isMax = color === me;
+
+  // 先查 TT
+  const key = boardKey(board, color);
+  const ttEntry = tt.get(key);
+  if (ttEntry && ttEntry.depth >= depth) {
+    if (ttEntry.flag === TT_FLAG.EXACT) return { score: ttEntry.score, move: ttEntry.bestMove };
+    if (ttEntry.flag === TT_FLAG.LOWER && ttEntry.score > alpha) alpha = ttEntry.score;
+    else if (ttEntry.flag === TT_FLAG.UPPER && ttEntry.score < beta) beta = ttEntry.score;
+    if (alpha >= beta) return { score: ttEntry.score, move: ttEntry.bestMove };
+  }
+
   if (depth === 0) {
     return { score: evaluate(board, me), move: null };
   }
 
-  const cands = rankCandidates(board, color, 10);
+  let limit = 10;
+  if (depth === 1) limit = 15;
+  else if (depth === 2) limit = 10;
+  else if (depth === 3) limit = 14;
+  else limit = 18;
+
+  let cands = rankCandidates(board, color, limit);
   if (cands.length === 0) {
     return { score: evaluate(board, me), move: null };
   }
 
-  const isMax = color === me;
+  // PV 优化：TT 的最佳走法优先
+  if (ttEntry && ttEntry.bestMove) {
+    const bm = ttEntry.bestMove;
+    const idx = cands.findIndex((p) => p[0] === bm[0] && p[1] === bm[1]);
+    if (idx > 0) {
+      const m = cands.splice(idx, 1)[0];
+      cands.unshift(m);
+    }
+  }
+
   let bestMove = null;
   let bestScore = isMax ? -Infinity : Infinity;
+  const origAlpha = alpha, origBeta = beta;
 
   for (const [x, y] of cands) {
     board[y][x] = color;
-    // 对手已赢？
-    if (depth < 4 && isWin(board, x, y, color)) {
+
+    // 快速胜负剪枝
+    if (isWin(board, x, y, color)) {
       board[y][x] = null;
-      const winScore = color === me ? 900000 : -900000;
+      const winScore = color === me ? 900000 - ply * 10 : -900000 + ply * 10;
+      tt.put(key, winScore, depth, TT_FLAG.EXACT, [x, y]);
       return { score: winScore, move: [x, y] };
     }
-    const { score } = alphaBeta(board, depth - 1, alpha, beta, other(color), me);
+
+    const { score } = alphaBeta(board, depth - 1, alpha, beta, opp, me, tt, ply + 1);
     board[y][x] = null;
 
     if (isMax) {
@@ -178,33 +252,61 @@ function alphaBeta(board, depth, alpha, beta, color, me) {
     }
     if (alpha >= beta) break;
   }
+
+  let flag;
+  if (bestScore <= origAlpha) flag = TT_FLAG.UPPER;
+  else if (bestScore >= origBeta) flag = TT_FLAG.LOWER;
+  else flag = TT_FLAG.EXACT;
+  tt.put(key, bestScore, depth, flag, bestMove);
+
   return { score: bestScore, move: bestMove };
 }
 
-/** 贪心：只看当前步，选威胁最大的 */
-function greedyMove(board, color) {
+/* ------------------------------------------------------------------ */
+/* 贪心（easy 用，带随机扰动）                                           */
+/* ------------------------------------------------------------------ */
+
+function greedyMove(board, color, randomness) {
+  const opp = other(color);
   const cands = candidates(board);
-  let best = null, bestScore = -Infinity;
+
+  // 立即获胜
   for (const [x, y] of cands) {
     board[y][x] = color;
-    // 立即获胜点
     if (isWin(board, x, y, color)) { board[y][x] = null; return [x, y]; }
-    const s = pointScore(board, x, y, color);
     board[y][x] = null;
-    if (s > bestScore) { bestScore = s; best = [x, y]; }
   }
-  // 同时检查对手下一步是否能赢，必须堵
-  const opp = other(color);
+  // 必须堵对手五连
   for (const [x, y] of cands) {
     board[y][x] = opp;
     if (isWin(board, x, y, opp)) { board[y][x] = null; return [x, y]; }
     board[y][x] = null;
   }
-  return best;
+
+  // 评估所有候选点
+  const scored = [];
+  for (const [x, y] of cands) {
+    board[y][x] = color;
+    const s = pointScore(board, x, y, color);
+    board[y][x] = null;
+    scored.push({ x, y, s });
+  }
+  scored.sort((a, b) => b.s - a.s);
+
+  const topN = Math.max(1, Math.floor(scored.length * (1 - randomness)));
+  const pool = scored.slice(0, topN);
+  const picked = pool[Math.floor(Math.random() * pool.length)];
+  return [picked.x, picked.y];
 }
 
-/** 主入口：返回 AI 走法 [x, y] */
+/* ------------------------------------------------------------------ */
+/* 主入口                                                              */
+/* ------------------------------------------------------------------ */
+
+const TT = new TranspositionTable(60000);
+
 function chooseMove(board, color, level = 'normal') {
+  const cfg = LEVEL_CONFIG[level] || LEVEL_CONFIG.normal;
   const work = cloneBoard(board);
 
   // 空盘落天元
@@ -212,14 +314,14 @@ function chooseMove(board, color, level = 'normal') {
   for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) if (work[y][x]) { hasAny = true; break; }
   if (!hasAny) return [7, 7];
 
-  // 先看能否立即获胜
+  // 立即获胜
   const cands = candidates(work);
   for (const [x, y] of cands) {
     work[y][x] = color;
     if (isWin(work, x, y, color)) { work[y][x] = null; return [x, y]; }
     work[y][x] = null;
   }
-  // 必须堵对手成五点
+  // 堵对手五连
   const opp = other(color);
   for (const [x, y] of cands) {
     work[y][x] = opp;
@@ -227,11 +329,12 @@ function chooseMove(board, color, level = 'normal') {
     work[y][x] = null;
   }
 
-  if (level === 'easy') return greedyMove(work, color);
+  if (cfg.depth === 0) return greedyMove(work, color, cfg.randomness);
 
-  const depth = level === 'hard' ? 3 : 2;
-  const { move } = alphaBeta(work, depth, -Infinity, Infinity, color, color);
-  return move || greedyMove(work, color);
+  if (cfg.useTT) TT.clear();
+
+  const { move } = alphaBeta(work, cfg.depth, -Infinity, Infinity, color, color, TT, 0);
+  return move || greedyMove(work, color, 0);
 }
 
-module.exports = { chooseMove, evaluate, SIZE, newBoard, cloneBoard };
+module.exports = { chooseMove, evaluate, SIZE, newBoard, cloneBoard, LEVEL_CONFIG };

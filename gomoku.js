@@ -148,7 +148,8 @@ function scheduleAIMove(room) {
   // 取消已有的定时
   if (room.aiTimer) { clearTimeout(room.aiTimer); room.aiTimer = null; }
 
-  const thinkMs = room.aiLevel === 'easy' ? 400 : room.aiLevel === 'normal' ? 800 : 1200;
+  const thinkMsMap = { easy: 500, normal: 1000, hard: 1500, expert: 2500 };
+  const thinkMs = thinkMsMap[room.aiLevel] ?? 1000;
   room.aiTimer = setTimeout(() => {
     room.aiTimer = null;
     if (room.status !== 'playing') return;
@@ -368,7 +369,7 @@ async function handleGomokuApi(req, res, pathname, query) {
     const body = await readBody(req);
     const hostName = cleanName(body.name, '黑方棋手');
     const mode = body.mode === 'ai' ? 'ai' : 'multi';
-    const aiLevel = ['easy', 'normal', 'hard'].includes(body.aiLevel) ? body.aiLevel : 'normal';
+    const aiLevel = ['easy', 'normal', 'hard', 'expert'].includes(body.aiLevel) ? body.aiLevel : 'normal';
     const humanColor = ['b', 'w'].includes(body.humanColor) ? body.humanColor : 'b';
     const room = createRoom(body.roomName, hostName, { mode, aiLevel, humanColor });
     const resp = {
