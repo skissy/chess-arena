@@ -373,6 +373,11 @@ function applyState(st) {
     showJoinOverlay(st);
   }
 
+  // 解散按钮：仅创建者（红方 token 匹配）且对局未进行时显示
+  const hostToken = st.players && st.players.r && st.players.r.token;
+  const hostIsMe = hostToken && hostToken === S.token;
+  $('deleteBtn').style.display = (hostIsMe && st.status !== 'playing') ? '' : 'none';
+
   $('roomTitle').textContent = st.name;
   const chip = $('roomStatus');
   chip.className = 'chip ' + (st.status === 'playing' ? 'live' : st.status === 'waiting' ? 'waiting' : 'over');
@@ -551,7 +556,7 @@ function showJoinOverlay(st) {
 async function joinRoom(seat) {
   if (!S.roomId) return;
   const name = nick();
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const res = await fetch(`/api/rooms/${S.roomId}/join`, {
         method: 'POST',
@@ -565,11 +570,14 @@ async function joinRoom(seat) {
         data = null;
       }
       if (!data) {
-        if (attempt === 0) { await sleep(300); continue; }
+        if (attempt < 3) { await sleep(200 + attempt * 200); continue; }
         toast('网络异常，请稍后重试');
         return;
       }
       if (!res.ok || !data.ok) {
+        if ((res.status === 404 || (res.status === 403 && data.error && data.error.includes('不存在'))) && attempt < 3) {
+          await sleep(200 + attempt * 200); continue;
+        }
         toast(data.error || '加入失败');
         return;
       }
@@ -1255,6 +1263,25 @@ function bind() {
     } catch (e) {
       prompt('复制下面的邀请链接：', url);
     }
+  });
+
+  $('deleteBtn').addEventListener('click', async () => {
+    if (!confirm('确认解散棋室？所有玩家和观战者都会被清退。此操作不可撤销。')) return;
+    try {
+      const r = await fetch(`/api/rooms/${S.roomId}/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: S.token }),
+      });
+      const j = await r.json();
+      if (j.ok) {
+        toast('棋室已解散');
+        S.roomId = ''; S.token = ''; S.role = '';
+        showView('lobby'); fetchRooms();
+      } else {
+        toast(j.error || '删除失败');
+      }
+    } catch (e) { toast('网络异常'); }
   });
 
   $('danmakuToggle').addEventListener('change', (e) => {

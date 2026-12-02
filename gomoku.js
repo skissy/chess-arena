@@ -51,6 +51,29 @@ function cleanName(raw, fallback) {
   return s || fallback;
 }
 
+const activeNames = new Map();
+function uniqueName(base) {
+  if (!activeNames.has(base)) { activeNames.set(base, 1); return base; }
+  for (let n = 2; n < 100; n++) {
+    const c = `${base}(${n})`;
+    if (!activeNames.has(c)) { activeNames.set(c, 1); return c; }
+  }
+  return `${base}(${Date.now().toString().slice(-4)})`;
+}
+function releaseName(used) {
+  if (!used) return;
+  const n = (activeNames.get(used) || 0) - 1;
+  if (n <= 0) activeNames.delete(used);
+  else activeNames.set(used, n);
+}
+function releaseRoomNames(room) {
+  const names = [];
+  if (room.players.b) names.push(room.players.b.name);
+  if (room.players.w) names.push(room.players.w.name);
+  for (const s of room.spectators.values()) names.push(s.name);
+  for (const n of names) releaseName(n);
+}
+
 /** 坐标记法：列 A-O，行 15-1（左上为 A15） */
 function coordName(x, y) {
   return String.fromCharCode(65 + x) + (SIZE - y);
@@ -58,6 +81,7 @@ function coordName(x, y) {
 
 function createRoom(name, hostName) {
   const id = rid();
+  const finalHostName = uniqueName(hostName);
   const room = {
     id,
     name: cleanName(name, '无名棋室'),
@@ -70,7 +94,7 @@ function createRoom(name, hostName) {
     endReason: '',
     winLine: null,
     players: {
-      b: { token: token(), name: hostName, lastSeen: Date.now() },
+      b: { token: token(), name: finalHostName, lastSeen: Date.now() },
       w: null,
     },
     spectators: new Map(),
@@ -311,11 +335,13 @@ async function handleGomokuApi(req, res, pathname, query) {
   if (sub === 'join' && req.method === 'POST') {
     if (!joinRate.consume(clientIp(req))) return json(res, 429, { ok: false, error: '加入棋室过于频繁，请稍后再试' });
     const viewer = typeof body.token === 'string' ? body.token : '';
-    const name = cleanName(body.name, '匿名棋友');
+    let name = cleanName(body.name, '匿名棋友');
     const seat = body.seat;
 
     const existing = viewer ? roleOf(room, viewer) : null;
     if (existing === 'b' || existing === 'w') {
+      const prev = room.players[existing].name;
+      if (prev !== name) { releaseName(prev); name = uniqueName(name); }
       room.players[existing].name = name;
       room.players[existing].lastSeen = Date.now();
       bump(room);
@@ -324,26 +350,29 @@ async function handleGomokuApi(req, res, pathname, query) {
     const wantsPlayerSeat = seat === 'b' || seat === 'w' || seat === 'auto';
     if (existing === 'spec' && !wantsPlayerSeat) {
       const s = room.spectators.get(viewer);
-      s.name = name;
+      if (s.name !== name) { releaseName(s.name); name = uniqueName(name); s.name = name; }
       s.lastSeen = Date.now();
       bump(room);
       return json(res, 200, { ok: true, token: viewer, role: 'spec', state: snapshot(room, viewer) });
     }
 
+    const finalName = uniqueName(name);
     const wantSeat = seat === 'b' || seat === 'w' ? seat : seat === 'auto' ? 'auto' : 'spec';
     const seatFree = (s) => !room.players[s] || Date.now() - room.players[s].lastSeen > 60000;
     let target = null;
     if (wantSeat === 'b' || wantSeat === 'w') {
-      if (!seatFree(wantSeat)) return json(res, 409, { ok: false, error: '该座位已被占用' });
+      if (!seatFree(wantSeat)) { releaseName(finalName); return json(res, 409, { ok: false, error: '该座位已被占用' }); }
       if (room.players[wantSeat]) {
-        pushChat(room, 'sys', '系统', `${room.players[wantSeat].name} 离线超时，座位由 ${name} 接替`);
+        const out = room.players[wantSeat].name;
+        pushChat(room, 'sys', '系统', `${out} 离线超时，座位由 ${finalName} 接替`);
+        releaseName(out);
       }
       target = wantSeat;
     } else if (wantSeat === 'auto') {
       if (!room.players.b) target = 'b';
       else if (!room.players.w) target = 'w';
-      else if (seatFree('b')) target = 'b';
-      else if (seatFree('w')) target = 'w';
+      else if (seatFree('b')) { target = 'b'; if (room.players.b) { releaseName(room.players.b.name); pushChat(room,'sys','系统',`${room.players.b.name} 离线超时，座位由 ${finalName} 接替`); } }
+      else if (seatFree('w')) { target = 'w'; if (room.players.w) { releaseName(room.players.w.name); pushChat(room,'sys','系统',`${room.players.w.name} 离线超时，座位由 ${finalName} 接替`); } }
       else target = 'spec';
     } else {
       target = 'spec';
@@ -352,19 +381,30 @@ async function handleGomokuApi(req, res, pathname, query) {
     const newToken = viewer || token();
     if (target === 'spec') {
       const alreadySpectating = room.spectators.has(newToken);
-      if (!alreadySpectating && room.spectators.size >= MAX_SPECTATORS) {
-        return json(res, 503, { ok: false, error: '观战人数已满，请稍后再试' });
-      }
-      room.spectators.set(newToken, { name, lastSeen: Date.now() });
-      if (!alreadySpectating) pushChat(room, 'sys', '系统', `${name} 进入观战`);
-    } else {
-      if (existing === 'spec') room.spectators.delete(viewer);
-      room.players[target] = { token: newToken, name, lastSeen: Date.now() };
-      pushChat(room, 'sys', '系统', `${name} 执${target === 'b' ? '黑' : '白'}入座`);
-      if (room.players.b && room.players.w) {
-        if (room.status === 'waiting' || room.status === 'over') {
-          resetGame(room);
+      if (alreadySpectating) {
+        releaseName(finalName);
+        room.spectators.get(newToken).lastSeen = Date.now();
+      } else {
+        if (room.spectators.size >= MAX_SPECTATORS) {
+          releaseName(finalName);
+          return json(res, 503, { ok: false, error: '观战人数已满，请稍后再试' });
         }
+        room.spectators.set(newToken, { name: finalName, lastSeen: Date.now() });
+        pushChat(room, 'sys', '系统', `${finalName} 进入观战`);
+      }
+    } else if (existing === 'spec') {
+      releaseName(finalName);
+      const prev = room.spectators.get(viewer);
+      room.spectators.delete(viewer);
+      room.players[target] = { token: newToken, name: prev.name, lastSeen: Date.now() };
+      pushChat(room, 'sys', '系统', `${prev.name} 执${target === 'b' ? '黑' : '白'}入座`);
+    } else {
+      room.players[target] = { token: newToken, name: finalName, lastSeen: Date.now() };
+      pushChat(room, 'sys', '系统', `${finalName} 执${target === 'b' ? '黑' : '白'}入座`);
+    }
+    if (target !== 'spec' && room.players.b && room.players.w) {
+      if (room.status === 'waiting' || room.status === 'over') {
+        resetGame(room);
       }
     }
     bump(room);
@@ -432,6 +472,21 @@ async function handleGomokuApi(req, res, pathname, query) {
     return json(res, 200, { ok: true, state: snapshot(room, viewer) });
   }
 
+  if (sub === 'delete' && req.method === 'POST') {
+    const viewer = String(body.token || '');
+    if (!room.players.b || room.players.b.token !== viewer) {
+      return json(res, 403, { ok: false, error: '只有创建者可以删除棋室' });
+    }
+    if (room.status === 'playing') {
+      return json(res, 409, { ok: false, error: '对局进行中，无法删除' });
+    }
+    pushChat(room, 'sys', '系统', '创建者已解散棋室');
+    bump(room);
+    releaseRoomNames(room);
+    rooms.delete(room.id);
+    return json(res, 200, { ok: true });
+  }
+
   return json(res, 404, { ok: false, error: 'not found' });
 }
 
@@ -458,6 +513,7 @@ function startMaintenance() {
       }
       if (now - room.lastActive > ROOM_TTL_MS) {
         longPoll.clearRoom(room.id);
+        releaseRoomNames(room);
         rooms.delete(room.id);
       }
     }
