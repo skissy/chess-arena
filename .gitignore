@@ -3,3 +3,6 @@ dist/
 *.log
 .DS_Store
 .env
+
+# 本地上传文件目录，不应提交
+.uploads/
