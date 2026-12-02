@@ -228,10 +228,15 @@ async function createRoom() {
   setNick(name);
   btn.disabled = true;
   try {
+    const mode = $('modeSelect')?.value === 'ai' ? 'ai' : 'multi';
+    const aiLevel = $('levelSelect')?.value || 'normal';
+    const humanColor = $('colorSelect')?.value || 'b';
+    const body = { name, roomName: $('roomNameInput').value.trim() };
+    if (mode === 'ai') { body.mode = 'ai'; body.aiLevel = aiLevel; body.humanColor = humanColor; }
     const res = await fetch('/api/gomoku/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, roomName: $('roomNameInput').value.trim() }),
+      body: JSON.stringify(body),
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || '创建失败');
@@ -373,8 +378,9 @@ function paintSeat(id, p, color, st) {
   const el = $(id);
   const nameEl = el.querySelector('.seat-name');
   if (p) {
-    nameEl.innerHTML = `<span class="presence ${p.online ? '' : 'off'}"></span>${esc(p.name)}`;
-    el.querySelector('.seat-meta').textContent = (color === 'b' ? '黑方 · 先手' : '白方 · 后手') + (p.online ? ' · 在线' : ' · 离线');
+    nameEl.innerHTML = `<span class="presence ${p.online || p.isAI ? '' : 'off'}"></span>${esc(p.name)}`;
+    const tag = p.isAI ? ' · AI' : (p.online ? ' · 在线' : ' · 离线');
+    el.querySelector('.seat-meta').textContent = (color === 'b' ? '黑方 · 先手' : '白方 · 后手') + tag;
   } else {
     nameEl.textContent = '虚位以待';
     el.querySelector('.seat-meta').textContent = color === 'b' ? '黑方 · 先手' : '白方 · 后手';
@@ -1047,6 +1053,15 @@ function bind() {
   $('nickInput').value = nick();
   $('createBtn').addEventListener('click', createRoom);
   $('roomNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') createRoom(); });
+  const toggleAIOpts = () => {
+    const isAI = $('modeSelect')?.value === 'ai';
+    const cs = $('colorSelect');
+    const ls = $('levelSelect');
+    if (cs) cs.style.display = isAI ? 'inline-flex' : 'none';
+    if (ls) ls.style.display = isAI ? 'inline-flex' : 'none';
+  };
+  $('modeSelect')?.addEventListener('change', toggleAIOpts);
+  toggleAIOpts();
   $('refreshBtn').addEventListener('click', loadRooms);
   $('backBtn').addEventListener('click', backToLobby);
   $('brandHome').addEventListener('click', () => { if (S.view === 'room') backToLobby(); });

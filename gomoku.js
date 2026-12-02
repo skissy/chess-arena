@@ -14,6 +14,7 @@ const {
   createRateLimiter,
   createLongPollManager,
 } = require('./room-common');
+const aiGomoku = require('./ai-gomoku');
 
 const SIZE = 15;
 const MOVE_LIMIT_MS = 60 * 1000;         // 每步思考时间
@@ -79,9 +80,14 @@ function coordName(x, y) {
   return String.fromCharCode(65 + x) + (SIZE - y);
 }
 
-function createRoom(name, hostName) {
+function createRoom(name, hostName, opts = {}) {
   const id = rid();
   const finalHostName = uniqueName(hostName);
+  const mode = opts.mode === 'ai' ? 'ai' : 'multi';
+  const aiLevel = opts.aiLevel || 'normal';
+  const humanColor = opts.humanColor || 'b';
+  const aiColor = mode === 'ai' ? other(humanColor) : null;
+
   const room = {
     id,
     name: cleanName(name, '无名棋室'),
@@ -94,7 +100,7 @@ function createRoom(name, hostName) {
     endReason: '',
     winLine: null,
     players: {
-      b: { token: token(), name: finalHostName, lastSeen: Date.now() },
+      b: { token: token(), name: finalHostName, lastSeen: Date.now(), isAI: false },
       w: null,
     },
     spectators: new Map(),
@@ -106,9 +112,58 @@ function createRoom(name, hostName) {
     turnStartedAt: Date.now(),
     rematch: [],
     seq: 1,
+    mode,           // 'multi' | 'ai'
+    aiLevel,
+    aiTimer: null,
   };
+
+  if (mode === 'ai') {
+    // 人类玩家默认在 b，若 humanColor='w' 则换到 w
+    if (humanColor === 'w') {
+      room.players.w = room.players.b;
+      room.players.b = null;
+    }
+    const aiNames = { b: '电脑·黑子', w: '电脑·白子' };
+    room.players[aiColor] = { token: null, name: aiNames[aiColor], isAI: true, lastSeen: Date.now() };
+    // AI 模式直接进入对局
+    room.status = 'playing';
+    // 如果 AI 先手（humanColor='w'），等一会让 AI 落子
+    if (room.turn === aiColor) scheduleAIMove(room);
+  }
+
   rooms.set(id, room);
   return room;
+}
+
+function other(color) {
+  return color === 'b' ? 'w' : 'b';
+}
+
+/** AI 自动走棋调度 */
+function scheduleAIMove(room) {
+  if (room.mode !== 'ai') return;
+  if (room.status !== 'playing') return;
+  if (!room.players[room.turn]?.isAI) return;
+
+  // 取消已有的定时
+  if (room.aiTimer) { clearTimeout(room.aiTimer); room.aiTimer = null; }
+
+  const thinkMs = room.aiLevel === 'easy' ? 400 : room.aiLevel === 'normal' ? 800 : 1200;
+  room.aiTimer = setTimeout(() => {
+    room.aiTimer = null;
+    if (room.status !== 'playing') return;
+    if (!room.players[room.turn]?.isAI) return;
+    const move = aiGomoku.chooseMove(room.board, room.turn, room.aiLevel);
+    if (!move) return;
+    const err = applyMove(room, room.turn, move[0], move[1]);
+    if (!err && room.mode === 'ai' && room.status === 'playing') {
+      scheduleAIMove(room); // 继续走下一步
+    }
+  }, thinkMs);
+}
+
+function cancelAITimer(room) {
+  if (room.aiTimer) { clearTimeout(room.aiTimer); room.aiTimer = null; }
 }
 
 function touch(room, viewerToken) {
@@ -160,12 +215,14 @@ function snapshot(room, viewerToken) {
     lastMove: room.lastMove,
     history,
     moveCount: room.moveCount,
+    mode: room.mode,
+    aiLevel: room.aiLevel,
     players: {
       b: room.players.b
-        ? { name: room.players.b.name, online: isOnline(room.players.b) }
+        ? { name: room.players.b.name, online: isOnline(room.players.b), isAI: !!room.players.b.isAI }
         : null,
       w: room.players.w
-        ? { name: room.players.w.name, online: isOnline(room.players.w) }
+        ? { name: room.players.w.name, online: isOnline(room.players.w), isAI: !!room.players.w.isAI }
         : null,
     },
     spectatorsCount: specNames.length,
@@ -193,7 +250,12 @@ function pushChat(room, role, name, text) {
 function resetGame(room) {
   room.board = newBoard();
   room.turn = 'b';
-  room.status = room.players.w ? 'playing' : 'waiting';
+  if (room.mode === 'ai') {
+    room.status = 'playing';
+    cancelAITimer(room);
+  } else {
+    room.status = room.players.w ? 'playing' : 'waiting';
+  }
   room.winner = null;
   room.endReason = '';
   room.winLine = null;
@@ -202,6 +264,7 @@ function resetGame(room) {
   room.lastMove = null;
   room.turnStartedAt = Date.now();
   room.rematch = [];
+  if (room.mode === 'ai' && room.players[room.turn]?.isAI) scheduleAIMove(room);
 }
 
 /** 从最新一手出发，检查四个方向上是否有连续五子，返回获胜连线 */
@@ -248,13 +311,16 @@ function applyMove(room, color, x, y) {
     room.winner = color;
     room.endReason = 'five';
     room.winLine = winLine;
+    cancelAITimer(room);
   } else if (room.moveCount >= SIZE * SIZE) {
     room.status = 'over';
     room.winner = null;
     room.endReason = 'draw';
+    cancelAITimer(room);
   } else {
     room.turn = other(color);
     room.turnStartedAt = Date.now();
+    if (room.mode === 'ai') scheduleAIMove(room);
   }
 
   bump(room);
@@ -264,6 +330,7 @@ function applyMove(room, color, x, y) {
 function publicRoomList() {
   const list = [];
   for (const room of rooms.values()) {
+    if (room.mode === 'ai') continue; // AI 房间不进大厅
     if (room.status === 'over' && Date.now() - room.lastActive > 20 * 60 * 1000) continue;
     list.push({
       id: room.id,
@@ -297,16 +364,20 @@ async function handleGomokuApi(req, res, pathname, query) {
 
   if (pathname === '/api/gomoku/rooms' && req.method === 'POST') {
     if (!roomCreateRate.consume(clientIp(req))) return json(res, 429, { ok: false, error: '创建棋室过于频繁，请稍后再试' });
-    const body = await readBody(req);
     if (rooms.size >= MAX_ROOMS) return json(res, 503, { ok: false, error: '棋室数量已达上限，请稍后再试' });
+    const body = await readBody(req);
     const hostName = cleanName(body.name, '黑方棋手');
-    const room = createRoom(body.roomName, hostName);
-    return json(res, 200, {
+    const mode = body.mode === 'ai' ? 'ai' : 'multi';
+    const aiLevel = ['easy', 'normal', 'hard'].includes(body.aiLevel) ? body.aiLevel : 'normal';
+    const humanColor = ['b', 'w'].includes(body.humanColor) ? body.humanColor : 'b';
+    const room = createRoom(body.roomName, hostName, { mode, aiLevel, humanColor });
+    const resp = {
       ok: true,
       roomId: room.id,
-      token: room.players.b.token,
-      state: snapshot(room, room.players.b.token),
-    });
+      token: room.mode === 'ai' ? room.players[humanColor].token : room.players.b.token,
+      state: snapshot(room, room.mode === 'ai' ? room.players[humanColor].token : room.players.b.token),
+    };
+    return json(res, 200, resp);
   }
 
   const m = pathname.match(/^\/api\/gomoku\/rooms\/([a-f0-9]{8})\/([a-z]+)$/);

@@ -23,6 +23,13 @@ const {
   createLongPollManager,
 } = require('./room-common');
 
+// 延迟加载，避免循环依赖
+let _aiChess = null;
+function getAIChess() {
+  if (!_aiChess) _aiChess = require('./ai-chess');
+  return _aiChess;
+}
+
 const PORT = Number(process.env.PORT || 8000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -353,9 +360,14 @@ function releaseRoomNames(room) {
   for (const n of names) releaseName(n);
 }
 
-function createRoom(name, hostName) {
+function createRoom(name, hostName, opts = {}) {
   const id = rid();
   const finalHostName = uniqueName(hostName);
+  const mode = opts.mode === 'ai' ? 'ai' : 'multi';
+  const aiLevel = opts.aiLevel || 'normal';
+  const humanColor = opts.humanColor || 'r';
+  const aiColor = mode === 'ai' ? other(humanColor) : null;
+
   const room = {
     id,
     name: cleanName(name, '无名棋室'),
@@ -368,10 +380,10 @@ function createRoom(name, hostName) {
     endReason: '',
     check: false,
     players: {
-      r: { token: token(), name: finalHostName, lastSeen: Date.now() },
+      r: { token: token(), name: finalHostName, lastSeen: Date.now(), isAI: false },
       b: null,
     },
-    spectators: new Map(), // token -> { name, lastSeen }
+    spectators: new Map(),
     chat: [],
     chatRate: new Map(),
     moves: [],
@@ -383,10 +395,50 @@ function createRoom(name, hostName) {
     legalCache: null,
     positions: new Map(),
     checkStreak: { r: 0, b: 0 },
+    mode,
+    aiLevel,
+    aiTimer: null,
   };
   room.positions.set(positionKey(room.board, room.turn), 1);
+
+  if (mode === 'ai') {
+    // 人类玩家默认在 r，若 humanColor='b' 则换到 b
+    if (humanColor === 'b') {
+      room.players.b = room.players.r;
+      room.players.r = null;
+    }
+    const aiNames = { r: '电脑·红方', b: '电脑·黑方' };
+    room.players[aiColor] = { token: null, name: aiNames[aiColor], isAI: true, lastSeen: Date.now() };
+    room.status = 'playing';
+    if (room.turn === aiColor) scheduleAIChessMove(room);
+  }
+
   rooms.set(id, room);
   return room;
+}
+
+/** 象棋 AI 自动走棋调度 */
+function scheduleAIChessMove(room) {
+  if (room.mode !== 'ai') return;
+  if (room.status !== 'playing') return;
+  if (!room.players[room.turn]?.isAI) return;
+  if (room.aiTimer) { clearTimeout(room.aiTimer); room.aiTimer = null; }
+
+  const thinkMs = room.aiLevel === 'easy' ? 600 : room.aiLevel === 'normal' ? 1200 : 1800;
+  room.aiTimer = setTimeout(() => {
+    room.aiTimer = null;
+    if (room.status !== 'playing') return;
+    if (!room.players[room.turn]?.isAI) return;
+    const aiChess = getAIChess();
+    const move = aiChess.chooseMove(room.board, room.turn, room.aiLevel);
+    if (!move) return;
+    const err = applyMove(room, room.turn, move[0], move[1]);
+    if (!err && room.mode === 'ai' && room.status === 'playing') scheduleAIChessMove(room);
+  }, thinkMs);
+}
+
+function cancelChessAITimer(room) {
+  if (room.aiTimer) { clearTimeout(room.aiTimer); room.aiTimer = null; }
 }
 
 function other(color) {
@@ -457,12 +509,14 @@ function snapshot(room, viewerToken) {
     lastMove: room.lastMove,
     history,
     moveCount: room.moveCount,
+    mode: room.mode,
+    aiLevel: room.aiLevel,
     players: {
       r: room.players.r
-        ? { name: room.players.r.name, online: isOnline(room.players.r) }
+        ? { name: room.players.r.name, online: isOnline(room.players.r), isAI: !!room.players.r.isAI }
         : null,
       b: room.players.b
-        ? { name: room.players.b.name, online: isOnline(room.players.b) }
+        ? { name: room.players.b.name, online: isOnline(room.players.b), isAI: !!room.players.b.isAI }
         : null,
     },
     spectatorsCount: specNames.length,
@@ -491,7 +545,12 @@ function pushChat(room, role, name, text) {
 function resetGame(room) {
   room.board = newBoard();
   room.turn = 'r';
-  room.status = room.players.b ? 'playing' : 'waiting';
+  if (room.mode === 'ai') {
+    room.status = 'playing';
+    cancelChessAITimer(room);
+  } else {
+    room.status = room.players.b ? 'playing' : 'waiting';
+  }
   room.winner = null;
   room.endReason = '';
   room.check = false;
@@ -502,6 +561,7 @@ function resetGame(room) {
   room.rematch = [];
   room.positions = new Map([[positionKey(room.board, room.turn), 1]]);
   room.checkStreak = { r: 0, b: 0 };
+  if (room.mode === 'ai' && room.players[room.turn]?.isAI) scheduleAIChessMove(room);
 }
 
 function applyMove(room, color, from, to) {
@@ -542,6 +602,7 @@ function applyMove(room, color, from, to) {
     room.status = 'over';
     room.winner = color;
     room.endReason = room.check ? 'checkmate' : 'stalemate';
+    cancelChessAITimer(room);
   } else {
     const key = positionKey(room.board, room.turn);
     const repetitions = (room.positions.get(key) || 0) + 1;
@@ -552,9 +613,12 @@ function applyMove(room, color, from, to) {
       const mutualChecking = checking && room.checkStreak[room.turn] >= 2;
       room.winner = checking && !mutualChecking ? room.turn : null;
       room.endReason = checking && !mutualChecking ? 'repetition-check' : 'repetition';
+      cancelChessAITimer(room);
     }
   }
   bump(room);
+  // 触发 AI 走棋
+  if (room.mode === 'ai' && room.status === 'playing') scheduleAIChessMove(room);
   return null;
 }
 
@@ -616,6 +680,7 @@ function sendFile(res, filePath, isFallback) {
 function publicRoomList() {
   const list = [];
   for (const room of rooms.values()) {
+    if (room.mode === 'ai') continue; // AI 房间不进大厅
     if (room.status === 'over' && Date.now() - room.lastActive > 20 * 60 * 1000) continue;
     list.push({
       id: room.id,
@@ -654,13 +719,17 @@ async function handleApi(req, res, pathname, query) {
     const body = await readBody(req);
     if (rooms.size >= MAX_ROOMS) return json(res, 503, { ok: false, error: '棋室数量已达上限，请稍后再试' });
     const hostName = cleanName(body.name, '红方棋手');
-    const room = createRoom(body.roomName, hostName);
-    return json(res, 200, {
+    const mode = body.mode === 'ai' ? 'ai' : 'multi';
+    const aiLevel = ['easy', 'normal', 'hard'].includes(body.aiLevel) ? body.aiLevel : 'normal';
+    const humanColor = ['r', 'b'].includes(body.humanColor) ? body.humanColor : 'r';
+    const room = createRoom(body.roomName, hostName, { mode, aiLevel, humanColor });
+    const resp = {
       ok: true,
       roomId: room.id,
-      token: room.players.r.token,
-      state: snapshot(room, room.players.r.token),
-    });
+      token: room.mode === 'ai' ? room.players[humanColor].token : room.players.r.token,
+      state: snapshot(room, room.mode === 'ai' ? room.players[humanColor].token : room.players.r.token),
+    };
+    return json(res, 200, resp);
   }
 
   const m = pathname.match(/^\/api\/rooms\/([a-f0-9]{8})\/([a-z]+)$/);
