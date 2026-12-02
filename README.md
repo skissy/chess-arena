@@ -40,20 +40,16 @@ npm test             # 运行单元与 API 回归测试
 ## 目录结构
 
 ```
-server.js           # HTTP 服务 + 象棋棋规引擎 + 房间状态
-gomoku.js           # 五子棋房间、棋规与 API（与象棋状态隔离）
-room-common.js      # 共用 JSON、限流与长轮询资源管理
-public/index.html   # 首页：选择中国象棋 / 五子棋
-public/home.css     # 首页样式
-public/xiangqi.html # 象棋大厅与棋室
-public/app.js       # 象棋棋盘绘制、交互、同步轮询、弹幕
-public/gomoku.html  # 五子棋大厅与棋室
-public/gomoku.js    # 五子棋棋盘绘制、交互、同步轮询、弹幕
-public/gomoku.css   # 五子棋补充样式
-public/styles.css   # 共用视觉样式
-public/canvas-utils.js # 高 DPI Canvas 绘制工具
-test/               # 单元测试与 API 回归测试
-build.sh / run.sh   # 部署适配脚本
+server.js              # HTTP 服务 + 象棋 API + 房间状态调度
+gomoku.js              # 五子棋房间、棋规与 API（与象棋状态隔离）
+room-common.js         # 共用 JSON、限流与长轮询资源管理
+rules-xiangqi.js       # 象棋棋规引擎（走法生成/合法性/将军检测，零副作用）
+ai-chess.js            # 象棋 AI：Alpha-Beta + 置换表，4 档难度
+ai-gomoku.js           # 五子棋 AI：Alpha-Beta + 置换表，4 档难度
+scripts/build.sh       # 构建 FunctionWeb 运行时到 dist/
+scripts/run.sh         # 部署运行时启动脚本（拷到 dist/run.sh）
+public/                # 前端静态资源
+test/                  # 单元测试与 API 回归测试
 ```
 
 ## API
