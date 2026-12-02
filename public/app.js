@@ -545,7 +545,7 @@ function showJoinOverlay(st) {
 async function joinRoom(seat) {
   if (!S.roomId) return;
   const name = nick();
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const res = await fetch(`/api/rooms/${S.roomId}/join`, {
         method: 'POST',
@@ -559,11 +559,14 @@ async function joinRoom(seat) {
         data = null;
       }
       if (!data) {
-        if (attempt === 0) { await sleep(300); continue; }
+        if (attempt < 3) { await sleep(200 + attempt * 200); continue; }
         toast('网络异常，请稍后重试');
         return;
       }
       if (!res.ok || !data.ok) {
+        if ((res.status === 404 || (res.status === 403 && data.error && data.error.includes('不存在'))) && attempt < 3) {
+          await sleep(200 + attempt * 200); continue;
+        }
         toast(data.error || '加入失败');
         return;
       }
