@@ -67,6 +67,20 @@
         <span class="card-cta">进入五子棋</span>
       </div>
     </a>
+
+    <a class="game-card flychess" href="/flychess.html">
+      <div class="card-seal plane">✈</div>
+      <div class="card-body">
+        <div class="card-kicker">FLYCHESS · 骰子飞翔</div>
+        <h2>飞行棋</h2>
+        <p>2-4 人同行，骰子驱动。吃子回基地、跳跃连走、先让所有飞机抵达终点者胜。</p>
+        <div class="card-meta">
+          <span><em data-rooms="flychess">–</em> 间棋室</span>
+          <span><em data-live="flychess">–</em> 局进行中</span>
+        </div>
+        <span class="card-cta">进入飞行棋</span>
+      </div>
+    </a>
   </section>
 
   <footer class="home-foot">无需注册 · 打开即玩 · 棋局结束后可双方确认重开</footer>
@@ -82,6 +96,10 @@
       fetch('/api/gomoku/rooms', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
         const rooms = d.rooms || [];
         return { key: 'gomoku', rooms: rooms.length, live: rooms.filter((x) => x.status === 'playing').length };
+      }),
+      fetch('/api/flychess/rooms', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
+        const rooms = d.rooms || [];
+        return { key: 'flychess', rooms: rooms.length, live: rooms.filter((x) => x.status === 'playing').length };
       }),
     ];
     const results = await Promise.allSettled(jobs);

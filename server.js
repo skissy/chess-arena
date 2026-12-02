@@ -14,6 +14,11 @@ const {
   stopMaintenance: stopGomokuMaintenance,
 } = require('./gomoku');
 const {
+  handleFlyChessApi,
+  startMaintenance: startFlyChessMaintenance,
+  stopMaintenance: stopFlyChessMaintenance,
+} = require('./flychess');
+const {
   rid,
   token,
   json,
@@ -947,6 +952,14 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    if (pathname.startsWith('/api/flychess/')) {
+      handleFlyChessApi(req, res, pathname, parsed.searchParams).catch((err) => {
+        if (!res.headersSent) json(res, 400, { ok: false, error: err.message || 'bad request' });
+        else res.end();
+      });
+      return;
+    }
+
     if (pathname.startsWith('/api/')) {
       handleApi(req, res, pathname, parsed.searchParams).catch((err) => {
         if (!res.headersSent) json(res, 400, { ok: false, error: err.message || 'bad request' });
@@ -1022,6 +1035,7 @@ function startServer(port = PORT, host = '0.0.0.0') {
       server.off('error', onError);
       startMaintenance();
       startGomokuMaintenance();
+      startFlyChessMaintenance();
       if (require.main === module) {
         console.log('chess-arena listening on ' + host + ':' + server.address().port);
       }
@@ -1033,6 +1047,7 @@ function startServer(port = PORT, host = '0.0.0.0') {
 async function stopServer() {
   stopMaintenance();
   stopGomokuMaintenance();
+  stopFlyChessMaintenance();
   longPoll.close();
   if (!server.listening) return;
   await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));

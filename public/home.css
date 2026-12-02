@@ -78,6 +78,10 @@
   background: radial-gradient(circle, rgba(110, 168, 255, 0.3), transparent 68%);
 }
 
+.game-card.flychess::before {
+  background: radial-gradient(circle, rgba(242, 201, 76, 0.3), transparent 68%);
+}
+
 .game-card:hover {
   transform: translateY(-4px);
   border-color: rgba(227, 176, 106, 0.4);
