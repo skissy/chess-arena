@@ -315,8 +315,34 @@ function cleanName(raw, fallback) {
   return s || fallback;
 }
 
+/* 全局活跃昵称计数，用于去重（"张三"、"张三(2)"、"张三(3)"） */
+const activeNames = new Map();
+function uniqueName(base) {
+  const trimmed = base;
+  if (!activeNames.has(trimmed)) { activeNames.set(trimmed, 1); return trimmed; }
+  for (let n = 2; n < 100; n++) {
+    const c = `${trimmed}(${n})`;
+    if (!activeNames.has(c)) { activeNames.set(c, 1); return c; }
+  }
+  return `${trimmed}(${Date.now().toString().slice(-4)})`;
+}
+function releaseName(used) {
+  if (!used) return;
+  const n = (activeNames.get(used) || 0) - 1;
+  if (n <= 0) activeNames.delete(used);
+  else activeNames.set(used, n);
+}
+function releaseRoomNames(room) {
+  const names = [];
+  if (room.players.r) names.push(room.players.r.name);
+  if (room.players.b) names.push(room.players.b.name);
+  for (const s of room.spectators.values()) names.push(s.name);
+  for (const n of names) releaseName(n);
+}
+
 function createRoom(name, hostName) {
   const id = rid();
+  const finalHostName = uniqueName(hostName);
   const room = {
     id,
     name: cleanName(name, '无名棋室'),
@@ -329,7 +355,7 @@ function createRoom(name, hostName) {
     endReason: '',
     check: false,
     players: {
-      r: { token: token(), name: hostName, lastSeen: Date.now() },
+      r: { token: token(), name: finalHostName, lastSeen: Date.now() },
       b: null,
     },
     spectators: new Map(), // token -> { name, lastSeen }
@@ -692,9 +718,11 @@ async function handleApi(req, res, pathname, query) {
     const name = cleanName(body.name, '匿名棋友');
     const seat = body.seat;
 
-    // 老成员回归：直接按原身份进入
+    // 老成员回归：直接按原身份进入；若改名则释放旧名、分配新名
     const existing = viewer ? roleOf(room, viewer) : null;
     if (existing === 'r' || existing === 'b') {
+      const prev = room.players[existing].name;
+      if (prev !== name) { releaseName(prev); name = uniqueName(name); }
       room.players[existing].name = name;
       room.players[existing].lastSeen = Date.now();
       bump(room);
@@ -702,26 +730,29 @@ async function handleApi(req, res, pathname, query) {
     }
     if (existing === 'spec') {
       const s = room.spectators.get(viewer);
-      s.name = name;
+      if (s.name !== name) { releaseName(s.name); name = uniqueName(name); s.name = name; }
       s.lastSeen = Date.now();
       bump(room);
       return json(res, 200, { ok: true, token: viewer, role: 'spec', state: snapshot(room, viewer) });
     }
 
+    const finalName = uniqueName(name);
     const wantSeat = seat === 'r' || seat === 'b' ? seat : seat === 'auto' ? 'auto' : 'spec';
     const seatFree = (s) => !room.players[s] || Date.now() - room.players[s].lastSeen > 60000;
     let target = null;
     if (wantSeat === 'r' || wantSeat === 'b') {
-      if (!seatFree(wantSeat)) return json(res, 409, { ok: false, error: '该座位已被占用' });
+      if (!seatFree(wantSeat)) { releaseName(finalName); return json(res, 409, { ok: false, error: '该座位已被占用' }); }
       if (room.players[wantSeat]) {
-        pushChat(room, 'sys', '系统', `${room.players[wantSeat].name} 离线超时，座位由 ${name} 接替`);
+        const out = room.players[wantSeat].name;
+        pushChat(room, 'sys', '系统', `${out} 离线超时，座位由 ${finalName} 接替`);
+        releaseName(out);
       }
       target = wantSeat;
     } else if (wantSeat === 'auto') {
       if (!room.players.r) target = 'r';
       else if (!room.players.b) target = 'b';
-      else if (seatFree('r')) target = 'r';
-      else if (seatFree('b')) target = 'b';
+      else if (seatFree('r')) { target = 'r'; if (room.players.r) { releaseName(room.players.r.name); pushChat(room,'sys','系统',`${room.players.r.name} 离线超时，座位由 ${finalName} 接替`); } }
+      else if (seatFree('b')) { target = 'b'; if (room.players.b) { releaseName(room.players.b.name); pushChat(room,'sys','系统',`${room.players.b.name} 离线超时，座位由 ${finalName} 接替`); } }
       else target = 'spec';
     } else {
       target = 'spec';
@@ -729,11 +760,11 @@ async function handleApi(req, res, pathname, query) {
 
     const newToken = viewer || token();
     if (target === 'spec') {
-      room.spectators.set(newToken, { name, lastSeen: Date.now() });
-      pushChat(room, 'sys', '系统', `${name} 进入观战`);
+      room.spectators.set(newToken, { name: finalName, lastSeen: Date.now() });
+      pushChat(room, 'sys', '系统', `${finalName} 进入观战`);
     } else {
-      room.players[target] = { token: newToken, name, lastSeen: Date.now() };
-      pushChat(room, 'sys', '系统', `${name} 执${target === 'r' ? '红' : '黑'}入座`);
+      room.players[target] = { token: newToken, name: finalName, lastSeen: Date.now() };
+      pushChat(room, 'sys', '系统', `${finalName} 执${target === 'r' ? '红' : '黑'}入座`);
       if (room.players.r && room.players.b) {
         if (room.status === 'waiting' || room.status === 'over') {
           resetGame(room);
@@ -802,6 +833,21 @@ async function handleApi(req, res, pathname, query) {
     }
     bump(room);
     return json(res, 200, { ok: true, state: snapshot(room, viewer) });
+  }
+
+  if (sub === 'delete' && req.method === 'POST') {
+    const viewer = String(body.token || '');
+    if (!room.players.r || room.players.r.token !== viewer) {
+      return json(res, 403, { ok: false, error: '只有创建者可以删除棋室' });
+    }
+    if (room.status === 'playing') {
+      return json(res, 409, { ok: false, error: '对局进行中，无法删除' });
+    }
+    pushChat(room, 'sys', '系统', '创建者已解散棋室');
+    bump(room);
+    releaseRoomNames(room);
+    rooms.delete(room.id);
+    return json(res, 200, { ok: true });
   }
 
   return json(res, 404, { ok: false, error: 'not found' });
@@ -873,7 +919,7 @@ setInterval(() => {
       pushChat(room, 'sys', '系统', `${room.players[loser] ? room.players[loser].name : loser} 超时，${room.players[winner] ? room.players[winner].name : winner} 获胜`);
       bump(room);
     }
-    if (now - room.lastActive > ROOM_TTL_MS) rooms.delete(room.id);
+    if (now - room.lastActive > ROOM_TTL_MS) { releaseRoomNames(room); rooms.delete(room.id); }
   }
   // 清理过期的观战者
   for (const room of rooms.values()) {

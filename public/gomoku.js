@@ -343,6 +343,11 @@ function applyState(st) {
     showJoinOverlay(st);
   }
 
+  // 解散按钮：仅创建者（黑方 token 匹配）且对局未进行时显示
+  const hostToken = st.players && st.players.b && st.players.b.token;
+  const hostIsMe = hostToken && hostToken === S.token;
+  $('deleteBtn').style.display = (hostIsMe && st.status !== 'playing') ? '' : 'none';
+
   $('roomTitle').textContent = st.name;
   const chip = $('roomStatus');
   chip.className = 'chip ' + (st.status === 'playing' ? 'live' : st.status === 'waiting' ? 'waiting' : 'over');
@@ -1057,6 +1062,25 @@ function bind() {
     } catch (e) {
       prompt('复制下面的邀请链接：', url);
     }
+  });
+
+  $('deleteBtn').addEventListener('click', async () => {
+    if (!confirm('确认解散棋室？所有玩家和观战者都会被清退。此操作不可撤销。')) return;
+    try {
+      const r = await fetch(`/api/gomoku/rooms/${S.roomId}/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: S.token }),
+      });
+      const j = await r.json();
+      if (j.ok) {
+        toast('棋室已解散');
+        S.roomId = ''; S.token = ''; S.role = '';
+        showView('lobby'); fetchRooms();
+      } else {
+        toast(j.error || '删除失败');
+      }
+    } catch (e) { toast('网络异常'); }
   });
 
   $('danmakuToggle').addEventListener('change', (e) => {
