@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>盲盒暗兽棋 · 在线对战</title>
+<meta name="description" content="盲盒暗兽棋（翻翻棋）：16 张暗棋随机铺满 4×4，翻牌定阵营，大吃小、鼠吃象，吃光对方棋子者胜。" />
+<meta name="theme-color" content="#0b0e14" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e2574c'/%3E%3Ctext x='32' y='46' font-size='36' text-anchor='middle' font-family='serif' fill='%23fff4e2'%3E兽%3C/text%3E%3C/svg%3E" />
+<link rel="stylesheet" href="styles.css" />
+<link rel="stylesheet" href="banqi.css" />
+</head>
+<body>
+<div class="bg-glow"></div>
+
+<header class="topbar">
+  <div class="brand" id="brandHome">
+    <span class="brand-seal beast">兽</span>
+    <div class="brand-text">
+      <strong>盲盒暗兽棋</strong>
+      <span>翻翻棋 · 双人对战</span>
+    </div>
+  </div>
+  <div class="topbar-right">
+    <a class="btn btn-ghost btn-sm topbar-home" href="/">← 游戏大厅</a>
+    <div class="stat"><em id="statRooms">0</em><span>棋室</span></div>
+    <div class="stat"><em id="statLive">0</em><span>对局中</span></div>
+  </div>
+</header>
+
+<!-- ================= 大厅 ================= -->
+<section id="lobby" class="view">
+  <div class="hero">
+    <h1>翻开盲盒，兽王争锋</h1>
+    <p>16 张暗兽棋随机铺满 4×4。先手翻牌定阵营，大吃小、鼠吃象，吃光对方棋子或困死对手者胜。</p>
+    <div class="create-box">
+      <input id="nickInput" class="input" maxlength="12" placeholder="你的昵称" autocomplete="nickname" />
+      <input id="roomNameInput" class="input" maxlength="12" placeholder="棋室名（可选）" />
+      <button id="createBtn" class="btn btn-primary">创建棋室 · 先手翻牌</button>
+    </div>
+  </div>
+
+  <div class="lobby-section">
+    <div class="section-head">
+      <h2>棋室大厅</h2>
+      <button id="refreshBtn" class="btn btn-ghost btn-sm">刷新</button>
+    </div>
+    <div id="roomGrid" class="room-grid">
+      <div class="empty-hint">正在加载棋室…</div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 棋室 ================= -->
+<section id="roomView" class="view hidden">
+  <div class="room-bar">
+    <button id="backBtn" class="btn btn-ghost btn-sm">← 返回大厅</button>
+    <div class="room-title">
+      <h2 id="roomTitle">棋室</h2>
+      <span id="roomStatus" class="chip">等待中</span>
+    </div>
+    <button id="inviteBtn" class="btn btn-ghost btn-sm">复制邀请链接</button>
+    <button id="deleteBtn" class="btn btn-ghost btn-sm" title="只有创建者可删">解散棋室</button>
+  </div>
+
+  <div class="room-layout">
+    <!-- 左侧：玩家与操作 -->
+    <aside class="panel side-panel">
+      <div class="side-block">
+        <div class="bq-players">
+          <div class="bq-player" id="playerA">
+            <span class="bq-player-dot empty"></span>
+            <div class="bq-player-info">
+              <strong>虚位以待</strong>
+              <span>房主 · 先手翻牌</span>
+            </div>
+          </div>
+          <div class="bq-player" id="playerB">
+            <span class="bq-player-dot empty"></span>
+            <div class="bq-player-info">
+              <strong>虚位以待</strong>
+              <span>挑战者</span>
+            </div>
+          </div>
+        </div>
+        <div id="turnHint" class="hint">等待对手加入…</div>
+      </div>
+
+      <div class="side-block bq-stats">
+        <div class="bq-stat">
+          <em id="countRed">8</em>
+          <span>红方余子</span>
+        </div>
+        <div class="bq-stat">
+          <em id="countBlue">8</em>
+          <span>蓝方余子</span>
+        </div>
+        <div class="bq-stat">
+          <em id="idleCount">0</em>
+          <span>无吃子手数</span>
+        </div>
+      </div>
+
+      <div class="side-block">
+        <div class="actions">
+          <button id="resignBtn" class="btn btn-danger btn-sm" disabled>认输</button>
+          <button id="rematchBtn" class="btn btn-ghost btn-sm hidden">再来一局</button>
+        </div>
+      </div>
+
+      <div class="side-block spectators">
+        <div class="spectator-head">
+          <span>观战区</span>
+          <em id="specCount">0</em>
+        </div>
+        <div id="specList" class="spec-list">还没有人观战</div>
+      </div>
+
+      <div class="side-block my-role">
+        <span class="my-role-label">我的身份</span>
+        <strong id="myRole">观战者</strong>
+      </div>
+
+      <div class="side-block bq-rules">
+        <div class="bq-rules-title">规则速览</div>
+        <p>象 &gt; 狮 &gt; 虎 &gt; 豹 &gt; 狼 &gt; 狗 &gt; 猫 &gt; 鼠</p>
+        <p>鼠可吃象，象不能吃鼠；同级相遇同归于尽。</p>
+        <p>每回合二选一：翻一张暗棋，或移动己方明棋一格。</p>
+      </div>
+    </aside>
+
+    <!-- 中间：棋盘 -->
+    <div class="stage">
+      <div class="bq-stage">
+        <div id="board" class="bq-board" role="grid" aria-label="4×4 暗兽棋棋盘"></div>
+        <div id="banner" class="banner hidden"></div>
+        <div class="bq-legend">
+          <span class="bq-legend-item"><i class="bq-legend-swatch red"></i>红方明棋</span>
+          <span class="bq-legend-item"><i class="bq-legend-swatch blue"></i>蓝方明棋</span>
+          <span class="bq-legend-item"><i class="bq-legend-swatch hidden"></i>暗棋</span>
+          <span class="bq-legend-item"><i class="bq-legend-swatch target"></i>可走 / 可吃</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右侧：聊天 -->
+    <aside class="panel chat-panel">
+      <div class="chat-head">
+        <span>棋室弹幕</span>
+      </div>
+      <div id="chatList" class="chat-list"></div>
+      <form id="chatForm" class="chat-form">
+        <input id="chatInput" class="input" maxlength="60" placeholder="说点什么…" autocomplete="off" />
+        <button class="btn btn-primary btn-sm" type="submit">发送</button>
+      </form>
+    </aside>
+  </div>
+</section>
+
+<div id="confirmModal" class="confirm-modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+  <div class="confirm-card">
+    <h3 id="confirmTitle">解散棋室</h3>
+    <p id="confirmMessage"></p>
+    <div class="confirm-actions">
+      <button id="confirmCancel" class="btn btn-ghost btn-sm" type="button">取消</button>
+      <button id="confirmOk" class="btn btn-danger btn-sm" type="button">确定解散</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="banqi.js"></script>
+</body>
+</html>

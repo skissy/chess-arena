@@ -1,0 +1,454 @@
+/* ============================================================
+ * 盲盒暗兽棋 · 样式
+ * ============================================================ */
+
+.brand-seal.beast {
+  color: #fdf3e2;
+  background:
+    radial-gradient(circle at 34% 24%, #f08a7c 0%, #d94b3c 46%, #9d2b20 100%);
+  box-shadow:
+    inset 0 0 0 3px rgba(255, 255, 255, 0.34),
+    inset 0 0 0 6px rgba(90, 20, 14, 0.28),
+    0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* ---------- 大厅 ---------- */
+.bq-player-dots {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.bq-lobby-players {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+
+.bq-mini-player {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 12px;
+  color: #c9d3e2;
+  max-width: 46%;
+  overflow: hidden;
+}
+
+.bq-mini-player i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+  background: #6c7686;
+}
+
+.bq-mini-player.red i { background: #e2574c; box-shadow: 0 0 8px rgba(226, 87, 76, 0.6); }
+.bq-mini-player.blue i { background: #4b83e8; box-shadow: 0 0 8px rgba(75, 131, 232, 0.6); }
+.bq-mini-player.empty { color: #6f7b8d; border-style: dashed; }
+
+.bq-mini-player span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- 棋室布局 ---------- */
+.bq-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+}
+
+.bq-board {
+  position: relative;
+  width: min(100%, 620px);
+  aspect-ratio: 1 / 1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: clamp(6px, 1.1vw, 11px);
+  padding: clamp(8px, 1.4vw, 16px);
+  border-radius: 24px;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.06), transparent 60%),
+    linear-gradient(160deg, #2a211c, #17110e 70%);
+  border: 1px solid rgba(227, 176, 106, 0.24);
+  box-shadow:
+    inset 0 0 0 1px rgba(0, 0, 0, 0.5),
+    inset 0 20px 60px rgba(0, 0, 0, 0.45),
+    0 30px 70px rgba(0, 0, 0, 0.5);
+}
+
+/* 棋盘木质纹理 */
+.bq-board::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0.35;
+  background-image:
+    repeating-linear-gradient(115deg, rgba(255, 255, 255, 0.035) 0 2px, transparent 2px 7px);
+}
+
+.bq-cell {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  perspective: 900px;
+  cursor: default;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bq-cell:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 14px;
+}
+
+/* 卡牌容器：暗棋只渲染背面，明棋只渲染正面，避免 3D 翻转在部分内核下失效 */
+.bq-card {
+  position: absolute;
+  inset: 0;
+}
+
+.bq-face,
+.bq-back {
+  position: absolute;
+  inset: 0;
+  border-radius: clamp(8px, 1.4vw, 14px);
+  overflow: hidden;
+}
+
+.bq-face {
+  animation: bq-face-in 0.32s ease-out;
+}
+
+@keyframes bq-face-in {
+  from { opacity: 0.7; transform: scale(0.92); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* ---------- 暗棋背面 ---------- */
+.bq-back {
+  background:
+    radial-gradient(circle at 50% 42%, rgba(226, 87, 76, 0.16), transparent 62%),
+    linear-gradient(150deg, #332620, #1d1511 72%);
+  border: 1px solid rgba(227, 176, 106, 0.3);
+  box-shadow:
+    inset 0 0 0 3px rgba(0, 0, 0, 0.35),
+    inset 0 0 0 4px rgba(227, 176, 106, 0.14),
+    0 8px 18px rgba(0, 0, 0, 0.35);
+}
+
+.bq-back::before {
+  content: "";
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  border: 1px solid rgba(227, 176, 106, 0.28);
+  box-shadow: 0 0 0 6px rgba(227, 176, 106, 0.06);
+}
+
+.bq-back::after {
+  content: "兽";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-family: "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", serif;
+  font-size: clamp(24px, 4.4vw, 40px);
+  color: rgba(227, 176, 106, 0.55);
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+/* ---------- 明棋正面 ---------- */
+.bq-face {
+  border: 2px solid #8d5a3a;
+  background: linear-gradient(160deg, #fbf0dc, #eedcbb);
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.55),
+    0 8px 20px rgba(0, 0, 0, 0.38);
+}
+
+.bq-face.red {
+  border-color: #a83a2c;
+  background: linear-gradient(160deg, #fdeee6, #f4cdbd);
+}
+
+.bq-face.blue {
+  border-color: #2f5f9e;
+  background: linear-gradient(160deg, #eaf3ff, #c9dcf6);
+}
+
+.bq-face img {
+  position: absolute;
+  inset: 8% 5% 12%;
+  width: 90%;
+  height: 80%;
+  object-fit: contain;
+  mix-blend-mode: multiply;
+  filter: saturate(1.05) contrast(1.04);
+  user-select: none;
+  -webkit-user-drag: none;
+  pointer-events: none;
+}
+
+/* 角标汉字 */
+.bq-corner {
+  position: absolute;
+  top: 5%;
+  left: 5%;
+  width: clamp(20px, 2.6vw, 28px);
+  height: clamp(20px, 2.6vw, 28px);
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-family: "Kaiti SC", "STKaiti", "KaiTi", serif;
+  font-size: clamp(11px, 1.4vw, 15px);
+  font-weight: 700;
+  color: #fff8ec;
+  z-index: 2;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+.bq-face.red .bq-corner { background: #b53d2e; }
+.bq-face.blue .bq-corner { background: #2f5f9e; }
+
+/* 等级标记 */
+.bq-rank {
+  position: absolute;
+  right: 6%;
+  bottom: 4%;
+  font-size: clamp(9px, 1vw, 11px);
+  letter-spacing: 1px;
+  color: rgba(60, 42, 30, 0.55);
+  font-weight: 700;
+}
+
+/* 同归于尽 / 吃子闪光 */
+.bq-cell.bq-capture::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  animation: bq-flash 0.55s ease-out;
+  pointer-events: none;
+}
+
+@keyframes bq-flash {
+  0% { box-shadow: inset 0 0 0 3px rgba(255, 209, 128, 0.95); background: rgba(255, 209, 128, 0.28); }
+  100% { box-shadow: inset 0 0 0 0 rgba(255, 209, 128, 0); background: transparent; }
+}
+
+/* ---------- 交互提示 ---------- */
+.bq-cell.flippable .bq-back {
+  border-color: rgba(227, 176, 106, 0.75);
+  box-shadow:
+    inset 0 0 0 3px rgba(0, 0, 0, 0.35),
+    inset 0 0 0 4px rgba(227, 176, 106, 0.3),
+    0 0 18px rgba(227, 176, 106, 0.35);
+  animation: bq-breathe 1.8s ease-in-out infinite;
+}
+
+@keyframes bq-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.015); }
+}
+
+.bq-cell.selectable .bq-face {
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.55),
+    0 0 0 2px rgba(227, 176, 106, 0.9),
+    0 0 22px rgba(227, 176, 106, 0.45);
+  cursor: pointer;
+}
+
+.bq-cell.selectable { cursor: pointer; }
+
+.bq-cell.selected .bq-face {
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 255, 255, 0.55),
+    0 0 0 3px rgba(227, 176, 106, 0.95),
+    0 0 28px rgba(227, 176, 106, 0.55);
+  transform: translateY(-3px) scale(1.02);
+}
+
+.bq-cell.target::after {
+  content: "";
+  position: absolute;
+  inset: 8%;
+  border-radius: 12px;
+  border: 2px dashed rgba(120, 224, 170, 0.9);
+  background: rgba(120, 224, 170, 0.1);
+  pointer-events: none;
+  z-index: 3;
+  animation: bq-target 1.4s ease-in-out infinite;
+}
+
+@keyframes bq-target {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+.bq-cell.target-enemy::after {
+  border-color: rgba(255, 138, 120, 0.95);
+  background: rgba(226, 87, 76, 0.14);
+}
+
+.bq-cell.target { cursor: pointer; }
+
+/* 最后一步标记 */
+.bq-cell.bq-last .bq-card {
+  filter: drop-shadow(0 0 10px rgba(227, 176, 106, 0.5));
+}
+
+/* ---------- 图例 ---------- */
+.bq-legend {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bq-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+
+.bq-legend-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.bq-legend-swatch.red { background: linear-gradient(160deg, #fdeee6, #e88f7c); border: 1px solid #a83a2c; }
+.bq-legend-swatch.blue { background: linear-gradient(160deg, #eaf3ff, #7aa5dd); border: 1px solid #2f5f9e; }
+.bq-legend-swatch.hidden { background: linear-gradient(150deg, #332620, #1d1511); border: 1px solid rgba(227, 176, 106, 0.4); }
+.bq-legend-swatch.target { background: transparent; border: 1.5px dashed rgba(120, 224, 170, 0.9); }
+
+/* ---------- 左侧面板 ---------- */
+.bq-players {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bq-player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  transition: background 0.2s, border-color 0.2s;
+}
+
+.bq-player.active {
+  background: rgba(227, 176, 106, 0.08);
+  border-color: rgba(227, 176, 106, 0.3);
+}
+
+.bq-player-dot {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fff8ec;
+  background: #4a5364;
+}
+
+.bq-player-dot.red { background: linear-gradient(150deg, #ef7268, #b53d2e); box-shadow: 0 4px 12px rgba(226, 87, 76, 0.35); }
+.bq-player-dot.blue { background: linear-gradient(150deg, #86b6ff, #2f5f9e); box-shadow: 0 4px 12px rgba(75, 131, 232, 0.35); }
+.bq-player-dot.empty { background: rgba(255, 255, 255, 0.06); border: 1px dashed var(--line); color: #6f7b8d; }
+
+.bq-player-info { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
+.bq-player-info strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bq-player-info span { font-size: 11px; color: var(--muted); }
+
+.bq-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.bq-stat {
+  text-align: center;
+  padding: 8px 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--line);
+}
+
+.bq-stat em {
+  display: block;
+  font-style: normal;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.bq-stat span { font-size: 10px; color: var(--muted); }
+
+.bq-rules {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+
+.bq-rules-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #c7d1e0;
+  margin-bottom: 6px;
+  letter-spacing: 1px;
+}
+
+.bq-rules p { margin: 0 0 4px; }
+
+/* ---------- 结果横幅 ---------- */
+.bq-stage .banner {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+}
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1080px) {
+  .room-layout { grid-template-columns: 220px minmax(0, 1fr); }
+  .chat-panel {
+    grid-column: 1 / -1;
+    height: 320px;
+    min-height: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .room-layout { grid-template-columns: 1fr; }
+  .side-panel { order: 2; }
+  .stage { order: 1; }
+  .chat-panel { order: 3; height: 300px; }
+  .bq-board { width: min(94vw, 520px); }
+  .bq-rules { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bq-card { transition: none; }
+  .bq-cell.flippable .bq-back,
+  .bq-cell.target::after { animation: none; }
+}

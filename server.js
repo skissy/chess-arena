@@ -19,6 +19,11 @@ const {
   stopMaintenance: stopFlyChessMaintenance,
 } = require('./flychess');
 const {
+  handleBanqiApi,
+  startMaintenance: startBanqiMaintenance,
+  stopMaintenance: stopBanqiMaintenance,
+} = require('./banqi');
+const {
   rid,
   token,
   json,
@@ -732,6 +737,8 @@ const MIME = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.webmanifest': 'application/manifest+json',
 };
@@ -1099,6 +1106,14 @@ const server = http.createServer((req, res) => {
       return;
     }
 
+    if (pathname.startsWith('/api/banqi/')) {
+      handleBanqiApi(req, res, pathname, parsed.searchParams).catch((err) => {
+        if (!res.headersSent) json(res, 400, { ok: false, error: err.message || 'bad request' });
+        else res.end();
+      });
+      return;
+    }
+
     if (pathname.startsWith('/api/')) {
       handleApi(req, res, pathname, parsed.searchParams).catch((err) => {
         if (!res.headersSent) json(res, 400, { ok: false, error: err.message || 'bad request' });
@@ -1175,6 +1190,7 @@ function startServer(port = PORT, host = '0.0.0.0') {
       startMaintenance();
       startGomokuMaintenance();
       startFlyChessMaintenance();
+      startBanqiMaintenance();
       if (require.main === module) {
         console.log('chess-arena listening on ' + host + ':' + server.address().port);
       }
@@ -1187,6 +1203,7 @@ async function stopServer() {
   stopMaintenance();
   stopGomokuMaintenance();
   stopFlyChessMaintenance();
+  stopBanqiMaintenance();
   longPoll.close();
   if (!server.listening) return;
   await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));

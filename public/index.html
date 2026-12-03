@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<title>弈 · 在线棋室 | 象棋 · 五子棋</title>
-<meta name="description" content="在线棋室：中国象棋与五子棋，双人实时对弈、自由观战与弹幕聊天。" />
+<title>弈 · 在线棋室 | 象棋 · 五子棋 · 飞行棋 · 暗兽棋</title>
+<meta name="description" content="在线棋室：中国象棋、五子棋、飞行棋与盲盒暗兽棋，实时对弈、自由观战与弹幕聊天。" />
 <meta name="theme-color" content="#0b0e14" />
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23e8c88a'/%3E%3Ctext x='32' y='45' font-size='38' text-anchor='middle' font-family='serif' fill='%235a2b12'%3E弈%3C/text%3E%3C/svg%3E" />
 <link rel="stylesheet" href="styles.css" />
@@ -24,7 +24,7 @@
     <span class="brand-seal">弈</span>
     <div class="brand-text">
       <strong>弈 · 在线棋室</strong>
-      <span>两种棋局，一间棋室</span>
+      <span>四种棋局，一间棋室</span>
     </div>
   </div>
   <div class="topbar-right">
@@ -36,7 +36,7 @@
 <main class="home-view">
   <section class="home-hero">
     <h1>今夜，下哪一局？</h1>
-    <p>中国象棋与五子棋，双人实时对弈 · 自由观战 · 弹幕助威。<br />选一种棋，把棋室链接发给朋友，即刻开局。</p>
+    <p>中国象棋、五子棋、飞行棋与盲盒暗兽棋，实时对弈 · 自由观战 · 弹幕助威。<br />选一种棋，把棋室链接发给朋友，即刻开局。</p>
   </section>
 
   <section class="game-grid">
@@ -81,6 +81,20 @@
         <span class="card-cta">进入飞行棋</span>
       </div>
     </a>
+
+    <a class="game-card banqi" href="/banqi.html">
+      <div class="card-seal beast">兽</div>
+      <div class="card-body">
+        <div class="card-kicker">BANQI · 盲盒暗獸</div>
+        <h2>盲盒暗兽棋</h2>
+        <p>16 张暗棋随机铺满 4×4。翻牌定阵营，大吃小、鼠吃象，同级同归于尽，吃光对方者胜。</p>
+        <div class="card-meta">
+          <span><em data-rooms="banqi">–</em> 间棋室</span>
+          <span><em data-live="banqi">–</em> 局进行中</span>
+        </div>
+        <span class="card-cta">进入暗兽棋</span>
+      </div>
+    </a>
   </section>
 
   <footer class="home-foot">无需注册 · 打开即玩 · 棋局结束后可双方确认重开</footer>
@@ -100,6 +114,10 @@
       fetch('/api/flychess/rooms', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
         const rooms = d.rooms || [];
         return { key: 'flychess', rooms: rooms.length, live: rooms.filter((x) => x.status === 'playing').length };
+      }),
+      fetch('/api/banqi/rooms', { cache: 'no-store' }).then((r) => r.json()).then((d) => {
+        const rooms = d.rooms || [];
+        return { key: 'banqi', rooms: rooms.length, live: rooms.filter((x) => x.status === 'playing').length };
       }),
     ];
     const results = await Promise.allSettled(jobs);
