@@ -1363,9 +1363,8 @@ function bind() {
       });
       const j = await r.json();
       if (j.ok) {
+        leaveRoom(false);
         toast('棋室已解散');
-        S.roomId = ''; S.token = ''; S.role = '';
-        showView('lobby'); fetchRooms();
       } else {
         toast(j.error || '删除失败');
       }
