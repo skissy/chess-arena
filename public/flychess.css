@@ -1,0 +1,231 @@
+/* ===== 飞行棋专用样式 ===== */
+
+:root {
+  --fc-red: #e2574c;
+  --fc-blue: #4b83e8;
+  --fc-green: #3ec98e;
+  --fc-yellow: #f2c94c;
+}
+
+/* 品牌图标 */
+.brand-seal.plane {
+  background: linear-gradient(145deg, #89b8ff, #4b83e8);
+  color: #fff;
+  font-size: 18px;
+}
+
+/* ===== 布局：3 列 ===== */
+.room-layout.fly-layout {
+  grid-template-columns: 280px minmax(0, 1fr) 300px;
+}
+
+@media (max-width: 1120px) {
+  .room-layout.fly-layout { grid-template-columns: 1fr; }
+}
+
+/* ===== 4 座位面板 ===== */
+.fly-side { gap: 12px; }
+
+.fly-seats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fly-seat {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.02);
+  transition: background .2s, border-color .2s, box-shadow .2s;
+  cursor: default;
+}
+.fly-seat.active {
+  border-color: rgba(227, 176, 106, 0.45);
+  background: rgba(227, 176, 106, 0.08);
+  box-shadow: 0 0 0 1px rgba(227, 176, 106, 0.15) inset;
+  animation: seatPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes seatPulse {
+  0%, 100% { box-shadow: 0 0 0 1px rgba(227, 176, 106, 0.15) inset; }
+  50% { box-shadow: 0 0 12px rgba(227, 176, 106, 0.2); }
+}
+
+.fly-seat-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 700;
+  flex: none;
+  color: #fff;
+  box-shadow: inset 0 0 0 1.5px rgba(255, 255, 255, 0.5), 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+.fly-seat-icon.red { background: linear-gradient(150deg, #ff7b72, var(--fc-red)); }
+.fly-seat-icon.blue { background: linear-gradient(150deg, #6fa8ff, var(--fc-blue)); }
+.fly-seat-icon.green { background: linear-gradient(150deg, #6fe4b6, var(--fc-green)); }
+.fly-seat-icon.yellow { background: linear-gradient(150deg, #ffe082, var(--fc-yellow)); color: #6a4a00; }
+
+.fly-seat-info { flex: 1; min-width: 0; }
+.fly-seat-name {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fly-seat-meta { font-size: 10px; color: var(--muted); margin-top: 1px; }
+.fly-seat-name .presence {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--green);
+  margin-right: 5px;
+  vertical-align: middle;
+}
+.fly-seat-name .presence.off { background: #3b4454; }
+
+.fly-seat-planes {
+  display: flex;
+  gap: 2px;
+  flex: none;
+}
+
+.plane-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  opacity: 0.35;
+  transition: all .2s;
+}
+.plane-dot.red-bg { background: var(--fc-red); }
+.plane-dot.blue-bg { background: var(--fc-blue); }
+.plane-dot.green-bg { background: var(--fc-green); }
+.plane-dot.yellow-bg { background: var(--fc-yellow); }
+.plane-dot.done {
+  opacity: 1;
+  transform: scale(1.3);
+  box-shadow: 0 0 6px currentColor;
+}
+.plane-dot.red-bg.done { box-shadow: 0 0 6px var(--fc-red); }
+.plane-dot.blue-bg.done { box-shadow: 0 0 6px var(--fc-blue); }
+.plane-dot.green-bg.done { box-shadow: 0 0 6px var(--fc-green); }
+.plane-dot.yellow-bg.done { box-shadow: 0 0 6px var(--fc-yellow); }
+
+/* ===== 骰子区 ===== */
+.dice-block {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.dice-area {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+
+.dice-display {
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  background: linear-gradient(150deg, #f8f9fc, #d8dce6);
+  color: #1e2836;
+  display: grid;
+  place-items: center;
+  font-size: 28px;
+  font-weight: 800;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  position: relative;
+}
+.dice-display .dice-placeholder { font-size: 32px; opacity: 0.5; }
+.dice-display.rolling { animation: diceRoll .4s ease; }
+
+@keyframes diceRoll {
+  0% { transform: rotate(0deg) scale(1); }
+  25% { transform: rotate(-12deg) scale(1.1); }
+  50% { transform: rotate(12deg) scale(0.95); }
+  75% { transform: rotate(-6deg) scale(1.05); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+.roll-btn {
+  min-width: 100px;
+  height: 44px;
+}
+
+.plane-pick-hint {
+  color: var(--accent);
+  text-align: center;
+  font-weight: 600;
+}
+
+/* ===== Canvas 棋盘 ===== */
+.fly-board-frame {
+  max-width: 720px;
+  aspect-ratio: 1 / 1;
+}
+
+/* ===== 房间列表卡片 ===== */
+.room-card .fly-players-preview {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.room-card .fly-player-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-weight: 700;
+  color: #fff;
+}
+.fly-player-dot.red { background: var(--fc-red); }
+.fly-player-dot.blue { background: var(--fc-blue); }
+.fly-player-dot.green { background: var(--fc-green); }
+.fly-player-dot.yellow { background: var(--fc-yellow); color: #6a4a00; }
+.fly-player-dot.empty {
+  background: transparent;
+  border: 1px dashed rgba(255, 255, 255, 0.2);
+}
+
+/* ===== 聊天消息颜色 ===== */
+.msg.b .who { color: #a9c8ff; }
+.msg.g .who { color: #7de9b9; }
+.msg.y .who { color: #ffd966; }
+
+/* ===== 加入座位按钮 ===== */
+.join-actions .btn { margin-bottom: 6px; text-align: center; }
+.btn-red-seat { background: linear-gradient(140deg, #ff7b72, var(--fc-red)); color: #fff; }
+.btn-blue-seat { background: linear-gradient(140deg, #6fa8ff, var(--fc-blue)); color: #fff; }
+.btn-green-seat { background: linear-gradient(140deg, #6fe4b6, var(--fc-green)); color: #0a0d13; }
+.btn-yellow-seat { background: linear-gradient(140deg, #ffe082, var(--fc-yellow)); color: #6a4a00; }
+
+/* 响应式 */
+@media (max-width: 1120px) {
+  .fly-board-frame { max-width: 560px; }
+  .dice-area { margin-bottom: 4px; }
+}
+
+@media (max-width: 640px) {
+  .fly-seat { padding: 6px 8px; gap: 8px; }
+  .fly-seat-icon { width: 28px; height: 28px; font-size: 12px; }
+  .dice-display { width: 52px; height: 52px; font-size: 22px; }
+}
