@@ -14,8 +14,9 @@ const HEARTBEAT_TTL_MS = 30 * 1000;      // 首页每 10s 心跳，30s 过期
 const ROOM_ONLINE_TTL_MS = 60 * 1000;    // 棋室 lastSeen 60s 内视为在线
 const VISIT_WINDOW_MS = 30 * 60 * 1000;  // 同一 visitorId 30 分钟只计一次
 
-const DATA_DIR = path.join(__dirname, 'data');
-const FILE = process.env.STATS_FILE || path.join(DATA_DIR, 'stats.json');
+// 部署运行时应用目录只读，统计文件只能写到临时目录
+const FILE = process.env.STATS_FILE
+  || path.join(process.env.TMPDIR || '/tmp', 'chess-arena-stats.json');
 
 let totalVisits = 0;
 let saveTimer = null;
