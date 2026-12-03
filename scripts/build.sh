@@ -7,7 +7,7 @@ set -eu
 mkdir -p dist
 
 # 运行时核心文件
-cp server.js gomoku.js flychess.js room-common.js rules-xiangqi.js ai-chess.js ai-gomoku.js dist/
+cp server.js gomoku.js flychess.js banqi.js room-common.js rules-xiangqi.js ai-chess.js ai-gomoku.js dist/
 # 前端静态资源
 cp -R public dist/
 # Node 运行时元信息
