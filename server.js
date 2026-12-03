@@ -10,19 +10,23 @@ const fs = require('fs');
 const path = require('path');
 const {
   handleGomokuApi,
+  rooms: gomokuRooms,
   startMaintenance: startGomokuMaintenance,
   stopMaintenance: stopGomokuMaintenance,
 } = require('./gomoku');
 const {
   handleFlyChessApi,
+  rooms: flychessRooms,
   startMaintenance: startFlyChessMaintenance,
   stopMaintenance: stopFlyChessMaintenance,
 } = require('./flychess');
 const {
   handleBanqiApi,
+  rooms: banqiRooms,
   startMaintenance: startBanqiMaintenance,
   stopMaintenance: stopBanqiMaintenance,
 } = require('./banqi');
+const stats = require('./stats');
 const {
   rid,
   token,
@@ -341,6 +345,7 @@ const { bump, waitForChange } = longPoll;
 const roomCreateRate = createRateLimiter({ limit: 20, windowMs: 10 * 60 * 1000 });
 const joinRate = createRateLimiter({ limit: 120, windowMs: 10 * 60 * 1000 });
 const chatIpRate = createRateLimiter({ limit: 30, windowMs: 10 * 1000 });
+const statsIpRate = createRateLimiter({ limit: 90, windowMs: 60 * 1000 });
 
 function cleanName(raw, fallback) {
   if (typeof raw !== 'string') return fallback;
@@ -820,6 +825,32 @@ async function handleApi(req, res, pathname, query) {
     return json(res, 200, { ok: true, rooms: publicRoomList(), serverNow: Date.now() });
   }
 
+  if (pathname === '/api/stats' && req.method === 'GET') {
+    const collections = [rooms, gomokuRooms, flychessRooms, banqiRooms];
+    const allowed = statsIpRate.consume(clientIp(req));
+    const rawVid = String(query.get('vid') || '');
+    const vid = allowed && /^[a-zA-Z0-9_-]{6,64}$/.test(rawVid) ? rawVid : '';
+    const data = stats.getStats(collections, vid);
+
+    let totalRooms = 0;
+    let playing = 0;
+    for (const collection of collections) {
+      totalRooms += collection.size;
+      for (const room of collection.values()) {
+        if (room.status === 'playing') playing += 1;
+      }
+    }
+
+    return json(res, 200, {
+      ok: true,
+      online: data.online,
+      visits: data.visits,
+      rooms: totalRooms,
+      playing,
+      serverNow: Date.now(),
+    });
+  }
+
   if (pathname === '/api/rooms' && req.method === 'POST') {
     if (!roomCreateRate.consume(clientIp(req))) return json(res, 429, { ok: false, error: '创建棋室过于频繁，请稍后再试' });
     const body = await readBody(req);
@@ -1187,6 +1218,7 @@ function startServer(port = PORT, host = '0.0.0.0') {
     server.once('error', onError);
     server.listen(port, host, () => {
       server.off('error', onError);
+      stats.loadStats();
       startMaintenance();
       startGomokuMaintenance();
       startFlyChessMaintenance();
@@ -1200,6 +1232,7 @@ function startServer(port = PORT, host = '0.0.0.0') {
 }
 
 async function stopServer() {
+  stats.flushStats();
   stopMaintenance();
   stopGomokuMaintenance();
   stopFlyChessMaintenance();

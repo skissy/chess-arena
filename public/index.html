@@ -28,6 +28,12 @@
     </div>
   </div>
   <div class="topbar-right">
+    <div class="stat stat-online" title="过去 30 秒内活跃的玩家与访客">
+      <em id="statOnline">–</em><span>在线</span>
+    </div>
+    <div class="stat stat-visits" title="累计访问人次（同一浏览器 30 分钟内只计一次）">
+      <em id="statVisits">–</em><span>历史访问</span>
+    </div>
     <div class="stat"><em id="statAll">–</em><span>棋室</span></div>
     <div class="stat"><em id="statLiveAll">–</em><span>对局中</span></div>
   </div>
@@ -138,6 +144,63 @@
       document.getElementById('statLiveAll').textContent = live;
     }
   }
+  // ---------- 全站实时统计：在线人数 / 历史访问 ----------
+  const VISITOR_KEY = 'gamehub.vid';
+  function getVisitorId() {
+    let id = localStorage.getItem(VISITOR_KEY);
+    if (!id || !/^[a-zA-Z0-9_-]{6,64}$/.test(id)) {
+      const raw = (window.crypto && crypto.randomUUID)
+        ? crypto.randomUUID()
+        : Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      id = raw.replace(/[^a-zA-Z0-9]/g, '').slice(0, 32);
+      localStorage.setItem(VISITOR_KEY, id);
+    }
+    return id;
+  }
+  const VISITOR_ID = getVisitorId();
+
+  function formatCount(n) {
+    if (!Number.isFinite(n)) return '–';
+    if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '万';
+    return String(n);
+  }
+
+  function setStatNumber(id, value) {
+    const el = document.getElementById(id);
+    if (!el || !Number.isFinite(value)) return;
+    const from = Number(el.dataset.value || 0);
+    el.dataset.value = String(value);
+    if (from === value) { el.textContent = formatCount(value); return; }
+    const start = performance.now();
+    const duration = 320;
+    function tick(now) {
+      const t = Math.min(1, (now - start) / duration);
+      const v = Math.round(from + (value - from) * t);
+      el.textContent = formatCount(v);
+      if (t < 1) requestAnimationFrame(tick);
+      else el.textContent = formatCount(value);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  async function loadLiveStats() {
+    try {
+      const r = await fetch('/api/stats?vid=' + encodeURIComponent(VISITOR_ID), { cache: 'no-store' });
+      const d = await r.json();
+      if (!d.ok) return;
+      setStatNumber('statOnline', d.online);
+      setStatNumber('statVisits', d.visits);
+    } catch (_) {
+      // 保留上一次数值，不清零
+    }
+  }
+
+  loadLiveStats();
+  setInterval(loadLiveStats, 10000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) loadLiveStats();
+  });
+
   loadStats();
   setInterval(loadStats, 5000);
 </script>
