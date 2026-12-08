@@ -21,7 +21,7 @@
     </div>
   </div>
   <div class="topbar-right">
-    <a class="btn btn-ghost btn-sm topbar-home" href="/">← 游戏大厅</a>
+    <a class="btn btn-ghost btn-sm topbar-home" href="./">← 游戏大厅</a>
     <div class="stat"><em id="statRooms">0</em><span>棋室</span></div>
     <div class="stat"><em id="statLive">0</em><span>对局中</span></div>
   </div>
@@ -137,7 +137,7 @@
     <!-- 中间：棋盘 -->
     <div class="stage">
       <div class="board-frame">
-        <canvas id="boardCanvas"></canvas>
+        <canvas id="boardCanvas" role="img" aria-label="中国象棋棋盘：点击棋子查看可走位置，再点击目标格落子"></canvas>
         <div id="danmakuLayer" class="danmaku-layer"></div>
         <div id="banner" class="banner hidden"></div>
         <div id="joinOverlay" class="join-overlay hidden">

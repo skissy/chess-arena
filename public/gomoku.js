@@ -98,7 +98,7 @@ const S = {
   failures: 0,
   joined: false,
   clockTimer: null,
-  skin: localStorage.getItem('gomoku.skin') || 'wood',
+  skin: lsGet('gomoku.skin', 'wood') || 'wood',
   undoPromptAt: 0,
 };
 
@@ -131,6 +131,19 @@ function esc(s) {
   }[c]));
 }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+/* ---------- 本地存储：隐私模式/被禁用时访问会抛异常，统一兜底 ---------- */
+function lsGet(key, fallback) {
+  try {
+    const v = window.localStorage.getItem(key);
+    return v == null ? fallback : v;
+  } catch (e) {
+    return fallback;
+  }
+}
+function lsSet(key, value) {
+  try { window.localStorage.setItem(key, value); } catch (e) { /* 无法持久化不影响对局 */ }
+}
 
 let toastTimer = null;
 function toast(msg) {
@@ -181,17 +194,17 @@ const NICK_POOL = [
 ];
 
 function nick() {
-  let n = localStorage.getItem('gomoku.nick');
+  let n = lsGet('gomoku.nick', '');
   if (!n || /^棋友\d{3}$/.test(n)) {
     n = NICK_POOL[Math.floor(Math.random() * NICK_POOL.length)];
-    localStorage.setItem('gomoku.nick', n);
+    lsSet('gomoku.nick', n);
   }
   return n;
 }
 
 function setNick(n) {
   n = (n || '').trim().slice(0, 12);
-  if (n) localStorage.setItem('gomoku.nick', n);
+  if (n) lsSet('gomoku.nick', n);
 }
 
 function tokenKey(roomId) { return 'gomoku.token.' + roomId; }
@@ -213,7 +226,7 @@ function fmtTime(ts) {
  * ============================================================ */
 async function loadRooms() {
   try {
-    const res = await fetch('/api/gomoku/rooms', { cache: 'no-store' });
+    const res = await fetch('api/gomoku/rooms', { cache: 'no-store' });
     const data = await res.json();
     if (!data.ok) throw new Error();
     S.rooms = data.rooms || [];
@@ -273,14 +286,14 @@ async function createRoom() {
     const humanColor = $('colorSelect')?.value || 'b';
     const body = { name, roomName: $('roomNameInput').value.trim() };
     if (mode === 'ai') { body.mode = 'ai'; body.aiLevel = aiLevel; body.humanColor = humanColor; }
-    const res = await fetch('/api/gomoku/rooms', {
+    const res = await fetch('api/gomoku/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || '创建失败');
-    localStorage.setItem(tokenKey(data.roomId), data.token);
+    lsSet(tokenKey(data.roomId), data.token);
     enterRoom(data.roomId);
   } catch (e) {
     toast(e.message || '创建失败');
@@ -295,7 +308,7 @@ async function createRoom() {
 function enterRoom(roomId) {
   leaveRoom(true);
   S.roomId = roomId;
-  S.token = localStorage.getItem(tokenKey(roomId)) || '';
+  S.token = lsGet(tokenKey(roomId), '') || '';
   S.room = null;
   S.seq = 0;
   S.hover = null;
@@ -326,7 +339,7 @@ function enterRoom(roomId) {
 }
 
 function leaveRoom(silent) {
-  S.polling = false;
+  stopPolling();
   clearInterval(S.clockTimer);
   S.clockTimer = null;
   S.roomId = null;
@@ -347,24 +360,53 @@ function backToLobby() {
 /* ============================================================
  * 轮询同步
  * ============================================================ */
+let pollGen = 0;
+let pollAbort = null;
+
+/** 终止当前轮询循环：代数 +1 并中断在途请求，避免离开后再进入同一棋室时叠加循环 */
+function stopPolling() {
+  pollGen += 1;
+  if (pollAbort) {
+    try { pollAbort.abort(); } catch (e) { /* 已结束 */ }
+    pollAbort = null;
+  }
+  S.polling = false;
+}
+
 async function pollLoop(roomId) {
-  if (S.polling) return;
+  pollGen += 1;
+  const gen = pollGen;
+  if (pollAbort) {
+    try { pollAbort.abort(); } catch (e) { /* 已结束 */ }
+  }
+  const controller = new AbortController();
+  pollAbort = controller;
   S.polling = true;
-  while (S.polling && S.roomId === roomId) {
+  const stale = () => gen !== pollGen || S.roomId !== roomId;
+
+  while (!stale()) {
     const started = Date.now();
     try {
-      const url = `/api/gomoku/rooms/${roomId}/sync?token=${encodeURIComponent(S.token)}&since=${S.seq}`;
-      const res = await fetch(url, { cache: 'no-store' });
+      const url = `api/gomoku/rooms/${roomId}/sync?token=${encodeURIComponent(S.token)}&since=${S.seq}`;
+      const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      if (stale()) return;
       if (res.status === 404) {
         toast('棋室不存在或已过期');
         leaveRoom(false);
         return;
       }
       const data = await res.json();
-      if (S.roomId !== roomId) return;
-      if (data.ok && data.state) applyState(data.state);
-      S.failures = 0;
+      if (stale()) return;
+      if (data.ok && data.state) {
+        applyState(data.state);
+        S.failures = 0;
+      } else {
+        // 限流等非致命错误：退避后重试，避免空转
+        S.failures += 1;
+        await sleep(Math.min(5000, 600 * S.failures));
+      }
     } catch (e) {
+      if (stale()) return;
       S.failures += 1;
       await sleep(Math.min(5000, 600 * S.failures));
     }
@@ -580,30 +622,45 @@ function updateSpecList(st) {
 /* ============================================================
  * 加入 / 座位
  * ============================================================ */
+function seatState(p) {
+  if (!p) return 'free';
+  if (p.isAI) return 'ai';
+  return p.online ? 'taken' : 'offline';
+}
+
 function showJoinOverlay(st) {
   const overlay = $('joinOverlay');
   overlay.classList.remove('hidden');
-  const bTaken = !!st.players.b;
-  const wTaken = !!st.players.w;
+  const states = { b: seatState(st.players.b), w: seatState(st.players.w) };
   overlay.querySelectorAll('.join-actions .btn').forEach((btn) => {
     const seat = btn.dataset.seat;
-    if (seat === 'b') {
-      btn.disabled = bTaken;
-      btn.innerHTML = bTaken ? '执黑 · 已占' : '执黑 <small>先手</small>';
-    } else if (seat === 'w') {
-      btn.disabled = wTaken;
-      btn.innerHTML = wTaken ? '执白 · 已占' : '执白 <small>后手</small>';
-    }
+    if (seat !== 'b' && seat !== 'w') return;
+    const label = seat === 'b' ? '执黑' : '执白';
+    const sub = seat === 'b' ? '先手' : '后手';
+    const s = states[seat];
+    // 空座与离线超过判定窗口的座位都可以入座（服务端仍按 60 秒离线判定）；
+    // 在线棋手与电脑座位不可入座
+    btn.disabled = !(s === 'free' || s === 'offline');
+    btn.innerHTML = s === 'free' ? `${label} <small>${sub}</small>`
+      : s === 'offline' ? `${label} <small>离线可接替</small>`
+      : s === 'ai' ? `${label} · 电脑`
+      : `${label} · 已占`;
   });
-  $('joinDesc').textContent = bTaken && wTaken ? '两个座位都已坐满，你可以观战' : '先到先得，空位可入座';
+  const freeAny = states.b === 'free' || states.w === 'free';
+  const offlineAny = states.b === 'offline' || states.w === 'offline';
+  $('joinDesc').textContent = freeAny ? '先到先得，空位可入座'
+    : offlineAny ? '有棋手已离线，可接替其座位入座'
+    : '两个座位都已坐满，你可以观战';
 }
 
 async function joinRoom(seat) {
   if (!S.roomId) return;
   const name = nick();
+  // 只有观战是幂等的；入座可能接替离线棋手，结果未知时重发会造成重复入座
+  const idempotent = seat === 'spec';
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const res = await fetch(`/api/gomoku/rooms/${S.roomId}/join`, {
+      const res = await fetch(`api/gomoku/rooms/${S.roomId}/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, seat, token: S.token }),
@@ -615,7 +672,7 @@ async function joinRoom(seat) {
         data = null;
       }
       if (!data) {
-        if (attempt < 3) { await sleep(200 + attempt * 200); continue; }
+        if (idempotent && attempt < 3) { await sleep(200 + attempt * 200); continue; }
         toast('网络异常，请稍后重试');
         return;
       }
@@ -627,14 +684,14 @@ async function joinRoom(seat) {
         return;
       }
       S.token = data.token;
-      localStorage.setItem(tokenKey(S.roomId), data.token);
+      lsSet(tokenKey(S.roomId), data.token);
       if (seat === 'spec') S.choseSpec = true;
       S.joined = true;
       $('joinOverlay').classList.add('hidden');
       if (data.state) applyState(data.state);
       return;
     } catch (e) {
-      if (attempt === 0) { await sleep(300); continue; }
+      if (idempotent && attempt === 0) { await sleep(300); continue; }
       toast('网络异常，请检查网络后重试');
       return;
     }
@@ -644,39 +701,39 @@ async function joinRoom(seat) {
 /* ============================================================
  * 落子 / 聊天
  * ============================================================ */
+/**
+ * 提交非幂等操作（落子 / 悔棋 / 认输 / 重开 / 聊天）。
+ * 响应无法解析或网络出错时绝不重发：请求可能已经在服务端生效，
+ * 重发会造成重复落子、重复悔棋等二次提交；最终状态交给长轮询同步。
+ */
 async function postAction(action, body) {
   if (!S.roomId) return null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  try {
+    const res = await fetch(`api/gomoku/rooms/${S.roomId}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ token: S.token }, body || {})),
+    });
+    let data = null;
     try {
-      const res = await fetch(`/api/gomoku/rooms/${S.roomId}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.assign({ token: S.token }, body || {})),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch (e) {
-        data = null;
-      }
-      if (!data) {
-        if (attempt === 0) { await sleep(300); continue; }
-        toast('网络异常，请稍后重试');
-        return null;
-      }
-      if (!res.ok || !data.ok) {
-        toast(data.error || '操作失败');
-        return null;
-      }
-      if (data.state) applyState(data.state);
-      return data;
+      data = await res.json();
     } catch (e) {
-      if (attempt === 0) { await sleep(300); continue; }
-      toast('网络异常，请检查网络后重试');
+      data = null;
+    }
+    if (!data) {
+      toast('服务器响应异常，操作结果未确认，请查看棋局');
       return null;
     }
+    if (!res.ok || !data.ok) {
+      toast(data.error || '操作失败');
+      return null;
+    }
+    if (data.state) applyState(data.state);
+    return data;
+  } catch (e) {
+    toast('网络异常，请检查网络后重试');
+    return null;
   }
-  return null;
 }
 
 async function sendMove(x, y) {
@@ -690,6 +747,9 @@ async function sendMove(x, y) {
   while (board.length < SIZE) board.push([]);
   for (let i = 0; i < SIZE; i++) while (board[i].length < SIZE) board[i].push(null);
   const prev = board[y][x];
+  const prevLastMove = st.lastMove;
+  const prevMoveCount = st.moveCount;
+  const prevTurn = st.turn;
   board[y][x] = st.myColor;
   st.lastMove = { x, y, color: st.myColor };
   st.moveCount = (st.moveCount || 0) + 1;
@@ -699,9 +759,9 @@ async function sendMove(x, y) {
   const ok = await postAction('move', { x, y });
   if (!ok) {
     board[y][x] = prev;
-    st.lastMove = null;
-    st.moveCount -= 1;
-    st.turn = st.turn === 'b' ? 'w' : 'b';
+    st.lastMove = prevLastMove;
+    st.moveCount = prevMoveCount;
+    st.turn = prevTurn;
     scheduleDraw();
   }
   S.busy = false;
@@ -1157,8 +1217,11 @@ function bind() {
   $('deleteBtn').addEventListener('click', async () => {
     const ok = await confirmDialog('解散棋室', '确认解散棋室？所有玩家和观战者都会被清退。此操作不可撤销。', '确定解散');
     if (!ok) return;
+    const roomId = S.roomId;
+    // 解散期间不再同步：服务端会让挂起的长轮询直接收到 404，避免弹出「棋室不存在」
+    stopPolling();
     try {
-      const r = await fetch(`/api/gomoku/rooms/${S.roomId}/delete`, {
+      const r = await fetch(`api/gomoku/rooms/${roomId}/delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: S.token }),
@@ -1167,10 +1230,11 @@ function bind() {
       if (j.ok) {
         leaveRoom(false);
         toast('棋室已解散');
-      } else {
-        toast(j.error || '删除失败');
+        return;
       }
+      toast(j.error || '删除失败');
     } catch (e) { toast('网络异常'); }
+    if (S.roomId === roomId) pollLoop(roomId); // 删除未生效，恢复同步
   });
 
   $('danmakuToggle').addEventListener('change', (e) => {
@@ -1204,7 +1268,7 @@ function bind() {
 function setSkin(id) {
   if (!SKINS[id]) return;
   S.skin = id;
-  localStorage.setItem('gomoku.skin', id);
+  lsSet('gomoku.skin', id);
   bgCache = null; bgCacheKey = '';
   stoneCache = null; stoneCacheKey = '';
   applySkin();

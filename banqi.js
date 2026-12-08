@@ -44,6 +44,7 @@ const MOUSE = 0;
 const BOARD_SIZE = 16;
 const IDLE_LIMIT = 50;                        // 连续 50 手无吃子判和
 const TURN_LIMIT_MS = 60 * 1000;              // 每回合 60 秒
+const OFFLINE_SEAT_MS = 60 * 1000;            // 离线超过 60 秒的座位可被接替
 const LONGPOLL_MS = 8000;
 const PRESENCE_MS = 25 * 1000;
 const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
@@ -124,6 +125,7 @@ function createRoom(name, hostName) {
     },
     spectators: new Map(),
     chat: [],
+    chatSeq: 0,
     chatRate: new Map(),
     seq: 1,
     hostToken: null,
@@ -133,6 +135,7 @@ function createRoom(name, hostName) {
     colorAssigned: false,
     board: newBoard(),
     winner: null,
+    winnerSlot: null,
     endReason: '',
     idlePlies: 0,
     moveCount: 0,
@@ -166,6 +169,19 @@ function isOnline(member) {
   return !!member && Date.now() - member.lastSeen < PRESENCE_MS;
 }
 
+/** 座位是否可入座：空位，或持有者离线超过 OFFLINE_SEAT_MS */
+function seatFree(room, slot) {
+  const p = room.players[slot];
+  return !p || Date.now() - p.lastSeen > OFFLINE_SEAT_MS;
+}
+
+/** 仅统计在线观战者（与棋室视图保持一致） */
+function onlineSpectators(room) {
+  const out = [];
+  for (const s of room.spectators.values()) if (isOnline(s)) out.push(s);
+  return out;
+}
+
 function roleOf(room, viewerToken) {
   for (const s of SLOTS) {
     if (room.players[s] && room.players[s].token === viewerToken) return s;
@@ -191,7 +207,16 @@ function timeLeft(room) {
 }
 
 function pushChat(room, role, name, text) {
-  room.chat.push({ id: room.seq, role, name, text, at: Date.now() });
+  room.chatSeq = (room.chatSeq || 0) + 1;
+  room.chat.push({
+    id: room.chatSeq,
+    role,
+    slot: SLOTS.includes(role) ? role : null,
+    color: SLOTS.includes(role) ? colorOfSlot(room, role) : null,
+    name,
+    text,
+    at: Date.now(),
+  });
   if (room.chat.length > MAX_CHAT) room.chat.splice(0, room.chat.length - MAX_CHAT);
 }
 
@@ -201,6 +226,7 @@ function resetGame(room) {
   room.turn = 'a';
   room.colorAssigned = false;
   room.winner = null;
+  room.winnerSlot = null;
   room.endReason = '';
   room.idlePlies = 0;
   room.moveCount = 0;
@@ -287,9 +313,10 @@ function hasAction(room, slot) {
   return !!color && hasLegalMove(room, color);
 }
 
-function finish(room, winner, reason, text) {
+function finish(room, winner, reason, text, winnerSlot) {
   room.status = 'over';
   room.winner = winner;
+  room.winnerSlot = winnerSlot || null;
   room.endReason = reason;
   room.turnStartedAt = Date.now();
   pushChat(room, 'sys', '系统', text);
@@ -310,7 +337,7 @@ function settle(room, moverSlot) {
   }
   if (rc === 0 || bc === 0) {
     const winner = rc === 0 ? 'b' : 'r';
-    finish(room, winner, 'wipeout', `${COLOR_NAMES[winner]} 吃光对方棋子，获胜！`);
+    finish(room, winner, 'wipeout', `${COLOR_NAMES[winner]} 吃光对方棋子，获胜！`, slotOfColor(room, winner));
     return true;
   }
 
@@ -324,7 +351,7 @@ function settle(room, moverSlot) {
     const nextColor = colorOfSlot(room, nextSlot);
     const winner = nextColor ? OTHER_COLOR[nextColor] : null;
     if (winner) {
-      finish(room, winner, 'stalemate', `${COLOR_NAMES[nextColor]} 无棋可走，${COLOR_NAMES[winner]} 获胜！`);
+      finish(room, winner, 'stalemate', `${COLOR_NAMES[nextColor]} 无棋可走，${COLOR_NAMES[winner]} 获胜！`, slotOfColor(room, winner));
       return true;
     }
   }
@@ -489,8 +516,7 @@ function snapshot(room, viewerToken) {
     }
   }
 
-  const specNames = [];
-  for (const s of room.spectators.values()) if (isOnline(s)) specNames.push(s.name);
+  const specNames = onlineSpectators(room).map((s) => s.name);
 
   return {
     seq: room.seq,
@@ -509,6 +535,7 @@ function snapshot(room, viewerToken) {
     legal,
     counts: { r: countColor(room, 'r'), b: countColor(room, 'b') },
     winner: room.winner,
+    winnerSlot: room.winnerSlot,
     endReason: room.endReason,
     lastAction: room.lastAction,
     idlePlies: room.idlePlies,
@@ -521,6 +548,7 @@ function snapshot(room, viewerToken) {
     },
     spectatorsCount: specNames.length,
     spectators: specNames.slice(0, 8),
+    takeover: { a: seatFree(room, 'a'), b: seatFree(room, 'b') },
     timeLeft: timeLeft(room),
     limit: TURN_LIMIT_MS,
     chat: room.chat.slice(-40),
@@ -549,7 +577,7 @@ function publicRoomList() {
         online: isOnline(room.players[s]),
       })),
       numPlayers: seated.length,
-      spectators: room.spectators.size,
+      spectators: onlineSpectators(room).length,
       lastActive: room.lastActive,
     });
   }
@@ -620,6 +648,9 @@ async function handleBanqiApi(req, res, pathname, query) {
     }
     const viewer = typeof body.token === 'string' ? body.token : '';
     let name = cleanName(body.name, '匿名棋友');
+    const wantSeat = body.seat === 'a' || body.seat === 'b'
+      ? body.seat
+      : body.seat === 'spec' ? 'spec' : 'auto';
 
     const existing = viewer ? roleOf(room, viewer) : null;
     if (existing && existing !== 'spec') {
@@ -631,32 +662,73 @@ async function handleBanqiApi(req, res, pathname, query) {
       return json(res, 200, { ok: true, token: viewer, slot: existing, state: snapshot(room, viewer) });
     }
 
-    const newToken = viewer || token();
-
-    if (!room.players.b) {
-      const finalName = uniqueName(name);
-      room.players.b = { token: newToken, name: finalName, lastSeen: Date.now(), color: null, rematch: false };
-      resetGame(room);
-      pushChat(room, 'sys', '系统', `🎮 ${room.players.a.name} 对阵 ${finalName}，对局开始！房主先翻牌定阵营。`);
-      bump(room);
-      return json(res, 200, { ok: true, token: newToken, slot: 'b', state: snapshot(room, newToken) });
-    }
-
-    // 满员 → 观战
-    if (existing === 'spec') {
+    const wantsSeat = wantSeat === 'a' || wantSeat === 'b';
+    if (existing === 'spec' && !wantsSeat) {
       const spec = room.spectators.get(viewer);
       spec.lastSeen = Date.now();
       bump(room);
       return json(res, 200, { ok: true, token: viewer, slot: 'spec', state: snapshot(room, viewer) });
     }
-    if (room.spectators.size >= MAX_SPECTATORS) {
-      return json(res, 503, { ok: false, error: '观战人数已满' });
+
+    // 决定去向：空位 > 离线超时的座位 > 观战
+    let target = 'spec';
+    if (wantSeat === 'a' || wantSeat === 'b') {
+      if (!seatFree(room, wantSeat)) {
+        return json(res, 409, { ok: false, error: '该座位已被占用' });
+      }
+      target = wantSeat;
+    } else if (wantSeat === 'auto') {
+      if (!room.players.b || seatFree(room, 'b')) target = 'b';
+      else if (seatFree(room, 'a')) target = 'a';
     }
-    const finalName = uniqueName(name);
-    room.spectators.set(newToken, { name: finalName, lastSeen: Date.now() });
-    pushChat(room, 'sys', '系统', `${finalName} 进入观战`);
+
+    const newToken = viewer || token();
+
+    if (target === 'spec') {
+      if (onlineSpectators(room).length >= MAX_SPECTATORS) {
+        return json(res, 503, { ok: false, error: '观战人数已满' });
+      }
+      const finalName = uniqueName(name);
+      room.spectators.set(newToken, { name: finalName, lastSeen: Date.now() });
+      pushChat(room, 'sys', '系统', `${finalName} 进入观战`);
+      bump(room);
+      return json(res, 200, { ok: true, token: newToken, slot: 'spec', state: snapshot(room, newToken) });
+    }
+
+    // 入座（空位）或接替离线超过 60 秒的座位
+    const prev = room.players[target];
+    let finalName;
+    if (existing === 'spec') {
+      // 观战者入座：沿用自己已登记的昵称
+      finalName = room.spectators.get(viewer).name;
+      room.spectators.delete(viewer);
+    } else {
+      finalName = name;
+    }
+    if (prev) releaseName(prev.name);
+    if (existing !== 'spec') finalName = uniqueName(finalName);
+
+    room.players[target] = {
+      token: newToken,
+      name: finalName,
+      lastSeen: Date.now(),
+      color: prev ? prev.color : null,   // 接替者继承该座位的阵营
+      rematch: false,
+    };
+    if (target === 'a') room.hostToken = newToken;
+
+    if (prev) {
+      pushChat(room, 'sys', '系统', `${prev.name} 离线超时，座位由 ${finalName} 接替`);
+    } else {
+      pushChat(room, 'sys', '系统', `${finalName} 入座`);
+    }
+
+    if (room.players.a && room.players.b && room.status === 'waiting') {
+      resetGame(room);
+      pushChat(room, 'sys', '系统', `🎮 ${room.players.a.name} 对阵 ${room.players.b.name}，对局开始！房主先翻牌定阵营。`);
+    }
     bump(room);
-    return json(res, 200, { ok: true, token: newToken, slot: 'spec', state: snapshot(room, newToken) });
+    return json(res, 200, { ok: true, token: newToken, slot: target, state: snapshot(room, newToken) });
   }
 
   if (sub === 'flip' && req.method === 'POST') {
@@ -705,8 +777,15 @@ async function handleBanqiApi(req, res, pathname, query) {
     if (room.status !== 'playing') return json(res, 400, { ok: false, error: '当前没有进行中的对局' });
 
     const loserColor = colorOfSlot(room, slot);
-    const winner = loserColor ? OTHER_COLOR[loserColor] : (slot === 'a' ? 'b' : 'r');
-    finish(room, winner, 'resign', `${room.players[slot].name} 认输，${COLOR_NAMES[winner]} 获胜`);
+    const winnerSlot = OTHER_SLOT[slot];
+    if (loserColor) {
+      const winner = OTHER_COLOR[loserColor];
+      finish(room, winner, 'resign', `${room.players[slot].name} 认输，${COLOR_NAMES[winner]} 获胜`, winnerSlot);
+    } else {
+      // 阵营尚未确定：不能凭空宣布某个颜色获胜，只按座位宣布
+      const winnerName = room.players[winnerSlot] ? room.players[winnerSlot].name : '对手';
+      finish(room, null, 'resign', `${room.players[slot].name} 认输，${winnerName} 获胜（阵营未定）`, winnerSlot);
+    }
     bump(room);
     return json(res, 200, { ok: true, state: snapshot(room, viewer) });
   }
@@ -776,7 +855,7 @@ function autoPlay(room) {
   // 无牌可翻也无子可动 → 判负
   if (color) {
     const winner = OTHER_COLOR[color];
-    finish(room, winner, 'stalemate', `${room.players[slot].name} 超时且无棋可走，${COLOR_NAMES[winner]} 获胜！`);
+    finish(room, winner, 'stalemate', `${room.players[slot].name} 超时且无棋可走，${COLOR_NAMES[winner]} 获胜！`, slotOfColor(room, winner));
   } else {
     finish(room, 'draw', 'stalemate', '对局无法继续，本局判和');
   }
@@ -805,7 +884,10 @@ function startMaintenance() {
     }
     for (const room of rooms.values()) {
       for (const [t, s] of room.spectators) {
-        if (now - s.lastSeen > 10 * 60 * 1000) room.spectators.delete(t);
+        if (now - s.lastSeen > 10 * 60 * 1000) {
+          room.spectators.delete(t);
+          releaseName(s.name);
+        }
       }
       for (const [t, ts] of room.chatRate) {
         if (now - ts > 60 * 1000) room.chatRate.delete(t);

@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fc = require('../flychess');
 
 /* ---------- 辅助 ---------- */
@@ -18,6 +19,44 @@ function createFourPlayerRoom() {
   room.players.g = { token: 'g-t', name: '绿', lastSeen: Date.now(), isAI: false };
   room.players.y = { token: 'y-t', name: '黄', lastSeen: Date.now(), isAI: false };
   return room;
+}
+
+let ipSeq = 0;
+/** 直接调用模块的 HTTP 处理器（每个请求用独立 IP，避免触发限流） */
+function apiCall(pathname, { method = 'GET', body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = new EventEmitter();
+    req.method = method;
+    req.headers = {};
+    req.socket = { remoteAddress: `10.9.${Math.floor(ipSeq / 250)}.${(ipSeq++ % 250) + 1}` };
+    const res = {
+      destroyed: false,
+      statusCode: 0,
+      writeHead(code) { this.statusCode = code; },
+      end(payload) {
+        let data = null;
+        try { data = payload ? JSON.parse(payload) : null; } catch (e) { data = payload; }
+        resolve({ status: this.statusCode, data });
+      },
+      once() {},
+      off() {},
+    };
+    const pending = fc.handleFlyChessApi(req, res, pathname, new URLSearchParams());
+    if (body !== undefined) req.emit('data', Buffer.from(JSON.stringify(body)));
+    req.emit('end');
+    Promise.resolve(pending).catch(reject);
+  });
+}
+
+function post(pathname, body) {
+  return apiCall(pathname, { method: 'POST', body });
+}
+
+/** 固定骰子点数：Math.random 返回 v/6 时骰子 = 1 + floor(v) */
+function withDice(value, fn) {
+  const real = Math.random;
+  Math.random = () => (value - 1) / 6 + 0.0001;
+  try { return fn(); } finally { Math.random = real; }
 }
 
 /* ---------- createRoom ---------- */
@@ -79,11 +118,13 @@ test('rollDice generates a value 1-6 and sets state', () => {
   room.turn = 'r';
   const token = room.players.r.token;
 
-  // 投多次，确认范围
+  // 投多次，确认范围（放一架飞机在轨道上，保证任何点数都有飞机可走、不会被跳过）
   for (let i = 0; i < 20; i++) {
     room.diceRolled = false;
     room.diceValue = null;
     room.turn = 'r';
+    room.consecutiveSixes = 0;
+    room.planes.r[0] = 0;
     const err = fc.rollDice(room, token);
     assert.equal(err, null);
     assert.ok(room.diceValue >= 1 && room.diceValue <= 6);
@@ -205,10 +246,10 @@ test('turn rotates through seated players in order', () => {
   const room = createFourPlayerRoom();
   room.status = 'playing';
   room.turn = 'r';
-  room.planes.r[0] = 0; // 都先起飞一架
-  room.planes.b[0] = 13;
-  room.planes.g[0] = 26;
-  room.planes.y[0] = 39;
+  room.planes.r[0] = 0; // 都先起飞一架（起飞位置是相对 0）
+  room.planes.b[0] = 0;
+  room.planes.g[0] = 0;
+  room.planes.y[0] = 0;
 
   const order = ['r', 'b', 'g', 'y'];
   for (let i = 0; i < 12; i++) {
@@ -249,24 +290,128 @@ test('landing on enemy main-track square sends enemy plane back to base', () => 
 });
 
 /* ---------- consecutive sixes 惩罚 ---------- */
-test('three consecutive sixes send all own planes back to base', () => {
+test('three consecutive sixes send all own planes back to base and pass the turn', () => {
   const room = createTwoPlayerRoom();
   room.status = 'playing';
   room.turn = 'r';
-  room.players.g = { token: 'g-t', name: '绿', lastSeen: Date.now(), isAI: false };
-
-  // 红方投出第三次 6 前，需要有 consecutiveSixes = 2
-  // 直接模拟 rollDice 第 3 次 6 的情况
   room.consecutiveSixes = 2;
-  room.planes.r = [10, 20, 30, 40]; // 假设都在轨道上
+  room.planes.r = [10, 20, 30, 40];
+  const seqBefore = room.seq;
 
-  const token = room.players.r.token;
-  // 手动调用 compute 相关逻辑前，先模拟 rollDice 的第三掷
-  // 为了测惩罚逻辑，直接伪造状态
-  const err = fc.rollDice(room, token);
-  // rollDice 内部会把 consecutiveSixes++，如果到 3 则惩罚
-  // 但因为是随机骰子，我们不能确定一定得到 6
-  // 这个测试改为：手动设置骰子值然后测
+  const err = withDice(6, () => fc.rollDice(room, room.players.r.token));
+  assert.equal(err, null);
+  assert.deepStrictEqual(room.planes.r, [-1, -1, -1, -1]);
+  assert.equal(room.turn, 'b');
+  assert.equal(room.consecutiveSixes, 0);
+  // 惩罚路径也必须通知其它客户端
+  assert.ok(room.seq > seqBefore);
+});
+
+test('consecutive sixes never carry over to the next player', () => {
+  const room = createTwoPlayerRoom();
+  room.status = 'playing';
+  room.turn = 'r';
+  room.planes.r[0] = 0;
+  room.planes.b[0] = 0;
+
+  // 红方先吃一个 6
+  withDice(6, () => assert.equal(fc.rollDice(room, room.players.r.token), null));
+  assert.equal(room.consecutiveSixes, 1);
+  // 接着投出非 6 并走一步 → 换人
+  room.diceRolled = true;
+  room.diceValue = 1;
+  withDice(1, () => fc.applyMove(room, room.players.r.token, 0));
+  assert.equal(room.turn, 'b');
+  assert.equal(room.consecutiveSixes, 0);
+
+  // 蓝方的第一个 6 绝不能被算成红方的第三个 6
+  withDice(6, () => assert.equal(fc.rollDice(room, 'blue-token'), null));
+  assert.equal(room.consecutiveSixes, 1);
+  assert.equal(room.turn, 'b');
+  assert.deepStrictEqual(room.planes.b, [0, -1, -1, -1]); // 没有被惩罚回基地
+});
+
+/* ---------- 起飞对称性 ---------- */
+test('takeoff lands on relative pos 0 for every seat', () => {
+  for (const s of fc.SEATS) {
+    const room = createFourPlayerRoom();
+    room.status = 'playing';
+    room.turn = s;
+    room.diceValue = 6;
+    room.diceRolled = true;
+
+    const err = fc.applyMove(room, room.players[s].token, 0);
+    assert.equal(err, null);
+    assert.equal(room.planes[s][0], 0, `${s} 起飞后应为相对位置 0`);
+    // 起飞格 = 自己的起点（全局轨道位置）
+    assert.equal(fc.toGlobalTrack(s, room.planes[s][0]), fc.startOffset(s));
+  }
+});
+
+test('every seat needs the same number of rolls from takeoff to finish', () => {
+  const rollsNeeded = {};
+  for (const s of fc.SEATS) {
+    const room = createFourPlayerRoom();
+    let pos = 0;
+    let rolls = 0;
+    while (pos < fc.FINISH) {
+      room.planes[s][0] = pos;
+      const plan = fc.planMove(room, s, 0, 1); // 每次只投 1，跳跃格会额外 +4
+      assert.ok(plan, `${s} 在 ${pos} 应该可以前进`);
+      pos = plan.newPos;
+      rolls += 1;
+      assert.ok(rolls < 200, '不应死循环');
+    }
+    assert.equal(pos, fc.FINISH);
+    rollsNeeded[s] = rolls;
+  }
+  const values = Object.values(rollsNeeded);
+  assert.equal(new Set(values).size, 1, `四个座位所需步数应一致：${JSON.stringify(rollsNeeded)}`);
+  // 4 个跳跃格各多走 4 格，所以比 58 少
+  assert.equal(values[0], fc.FINISH - 4 * 4);
+});
+
+test('jump and double-roll squares are relative, so all seats behave the same', () => {
+  for (const s of fc.SEATS) {
+    const room = createFourPlayerRoom();
+    // 相对 4 + 1 = 5（跳跃格）→ 9
+    room.planes[s][0] = 4;
+    const jump = fc.planMove(room, s, 0, 1);
+    assert.equal(jump.newPos, 9);
+    assert.equal(jump.jumped, 4);
+    // 相对 6 + 1 = 7（普通格）
+    room.planes[s][0] = 6;
+    assert.equal(fc.planMove(room, s, 0, 1).newPos, 7);
+    // 终点跑道里不触发跳跃
+    room.planes[s][0] = 51;
+    assert.equal(fc.planMove(room, s, 0, 1).newPos, 52);
+  }
+});
+
+/* ---------- 吃子使用全局轨道位置 ---------- */
+test('captures compare global track positions for every seat pair', () => {
+  for (const mover of fc.SEATS) {
+    for (const enemy of fc.SEATS) {
+      if (mover === enemy) continue;
+      const room = createFourPlayerRoom();
+      room.status = 'playing';
+      room.turn = mover;
+      const targetGlobal = (fc.startOffset(mover) + 4) % fc.TRACK_SIZE;
+      room.planes[mover][0] = 2; // +2 → 相对 4
+      room.planes[enemy][1] = (targetGlobal - fc.startOffset(enemy) + fc.TRACK_SIZE) % fc.TRACK_SIZE;
+      // 相同“相对位置”但不同全局位置的敌机不应被吃
+      const other = fc.SEATS.find((x) => x !== mover && x !== enemy);
+      room.planes[other][2] = 4;
+      room.diceValue = 2;
+      room.diceRolled = true;
+
+      const err = fc.applyMove(room, room.players[mover].token, 0);
+      assert.equal(err, null);
+      assert.equal(fc.toGlobalTrack(mover, room.planes[mover][0]), targetGlobal);
+      assert.equal(room.planes[enemy][1], -1, `${mover} 应该吃掉 ${enemy} 在全局 ${targetGlobal} 的飞机`);
+      assert.equal(room.planes[other][2], 4, '相对位置相同但全局位置不同的飞机不应被吃');
+    }
+  }
 });
 
 /* ---------- public room list ---------- */
@@ -309,6 +454,254 @@ test('resetGame resets all planes to base', () => {
       assert.equal(room.planes[s][i], -1);
     }
   }
+});
+
+/* ---------- 已移除的飞机 (-2) ---------- */
+test('removed planes are never movable and never count as finished', () => {
+  const room = createTwoPlayerRoom();
+  room.status = 'playing';
+  room.turn = 'b';
+  room.planes.b = [-2, -2, -2, -2];
+
+  assert.deepStrictEqual(fc.movablePlanes(room, 'b', 6), []);
+  assert.equal(fc.planMove(room, 'b', 0, 6), null);
+  assert.equal(fc.allAtFinish(room, 'b'), false);
+
+  // 基地里的飞机只有投 6 才能动
+  room.planes.b = [-1, -1, -1, -1];
+  assert.deepStrictEqual(fc.movablePlanes(room, 'b', 3), []);
+  assert.deepStrictEqual(fc.movablePlanes(room, 'b', 6), [0, 1, 2, 3]);
+  // 3 架到终点 + 1 架已移除 → 不算获胜
+  room.planes.b = [fc.FINISH, fc.FINISH, fc.FINISH, -2];
+  assert.equal(fc.allAtFinish(room, 'b'), false);
+  room.planes.b = [fc.FINISH, fc.FINISH, fc.FINISH, fc.FINISH];
+  assert.equal(fc.allAtFinish(room, 'b'), true);
+});
+
+/* ---------- 超时跳过回合 ---------- */
+test('a turn skipped by the 60s timeout resets dice state and bumps the room', () => {
+  const room = createTwoPlayerRoom();
+  room.status = 'playing';
+  room.turn = 'r';
+  room.diceRolled = true;
+  room.diceValue = 4;
+  room.consecutiveSixes = 2;
+  room.turnStartedAt = Date.now() - (fc.ROLL_LIMIT_MS + 1000);
+  const seqBefore = room.seq;
+
+  fc.sweepRooms(Date.now());
+
+  assert.equal(room.turn, 'b');
+  assert.equal(room.diceRolled, false);
+  assert.equal(room.diceValue, null);
+  assert.equal(room.consecutiveSixes, 0);
+  assert.ok(room.seq > seqBefore);
+});
+
+/* ---------- 观战人数 / 名字引用计数 ---------- */
+test('lobby and room only count online spectators', () => {
+  const room = createTwoPlayerRoom();
+  room.spectators.set('s1', { name: '在线观众', lastSeen: Date.now() });
+  room.spectators.set('s2', { name: '离线观众', lastSeen: Date.now() - 10 * 60 * 1000 });
+
+  const listed = fc.publicRoomList().find((r) => r.id === room.id);
+  assert.equal(listed.spectators, 1);
+  const snap = fc.snapshot(room, room.players.r.token);
+  assert.equal(snap.spectatorsCount, 1);
+  assert.deepStrictEqual(snap.spectators, ['在线观众']);
+});
+
+test('stale spectators are swept and their nicknames released', async () => {
+  const created = await post('/api/flychess/rooms', { name: '清扫主持', roomName: '清扫房' });
+  const id = created.data.roomId;
+  const spec = await post(`/api/flychess/rooms/${id}/join`, { name: '老观众甲', seat: 'spec' });
+  assert.equal(spec.data.state.spectators[0], '老观众甲');
+
+  const room = fc.rooms.get(id);
+  room.spectators.get(spec.data.token).lastSeen = Date.now() - 11 * 60 * 1000;
+  fc.sweepRooms(Date.now());
+  assert.equal(room.spectators.size, 0);
+
+  // 名字已释放：新的房间可以直接用回原名（否则会变成 老观众甲(2)）
+  const again = fc.createRoom('清扫房2', '老观众甲');
+  assert.equal(again.players.r.name, '老观众甲');
+});
+
+test('join does not double-release nicknames', async () => {
+  const created = await post('/api/flychess/rooms', { name: '重名甲', roomName: '重名房' });
+  assert.equal(created.status, 200);
+  const id = created.data.roomId;
+  const hostToken = created.data.token;
+  assert.equal(created.data.state.players.r.name, '重名甲');
+
+  const spec = await post(`/api/flychess/rooms/${id}/join`, { name: '重名甲', seat: 'spec' });
+  assert.equal(spec.data.role, 'spec');
+  assert.equal(spec.data.state.spectators[0], '重名甲(2)');
+
+  // 观战者再次 join（仍然观战）不应重复分配/释放名字
+  const again = await post(`/api/flychess/rooms/${id}/join`, { name: '重名甲', seat: 'spec', token: spec.data.token });
+  assert.equal(again.data.role, 'spec');
+  assert.equal(again.data.state.spectators[0], '重名甲(2)');
+
+  const spec2 = await post(`/api/flychess/rooms/${id}/join`, { name: '重名甲', seat: 'spec' });
+  assert.ok(spec2.data.state.spectators.includes('重名甲(3)'));
+
+  // 解散后所有名字都被释放，可以重新使用
+  const del = await post(`/api/flychess/rooms/${id}/delete`, { token: hostToken });
+  assert.equal(del.status, 200);
+  const created2 = await post('/api/flychess/rooms', { name: '重名甲', roomName: '重名房2' });
+  assert.equal(created2.data.state.players.r.name, '重名甲');
+});
+
+/* ---------- 聊天 id ---------- */
+test('chat ids stay unique even when one request emits several messages', async () => {
+  const created = await post('/api/flychess/rooms', { name: '聊天主持', roomName: '聊天房' });
+  const id = created.data.roomId;
+  await post(`/api/flychess/rooms/${id}/join`, { name: '聊天蓝', seat: 'b' });
+  await post(`/api/flychess/rooms/${id}/start`, { token: created.data.token });
+
+  // 认输会一次产生两条系统消息（认输 + 剩余玩家获胜）
+  const res = await post(`/api/flychess/rooms/${id}/resign`, { token: created.data.token });
+  assert.equal(res.status, 200);
+  const ids = res.data.state.chat.map((c) => c.id);
+  assert.ok(ids.length >= 2);
+  assert.equal(new Set(ids).size, ids.length, `聊天 id 必须唯一：${ids}`);
+  for (let i = 1; i < ids.length; i++) assert.ok(ids[i] > ids[i - 1]);
+});
+
+/* ---------- 认输：推进回合 + 主机转移 ---------- */
+test('resign advances the turn to the next seated seat and resets dice state', async () => {
+  const created = await post('/api/flychess/rooms', { name: '主持', roomName: '认输房' });
+  const id = created.data.roomId;
+  const hostToken = created.data.token;
+  await post(`/api/flychess/rooms/${id}/join`, { name: '蓝', seat: 'b' });
+  await post(`/api/flychess/rooms/${id}/join`, { name: '绿', seat: 'g' });
+  const started = await post(`/api/flychess/rooms/${id}/start`, { token: hostToken });
+  assert.equal(started.status, 200);
+
+  const room = fc.rooms.get(id);
+  room.turn = 'r';
+  room.diceRolled = true;
+  room.diceValue = 3;
+  room.consecutiveSixes = 1;
+
+  const res = await post(`/api/flychess/rooms/${id}/resign`, { token: hostToken });
+  assert.equal(res.status, 200);
+  assert.equal(room.players.r, null);
+  assert.deepStrictEqual(room.planes.r, [-2, -2, -2, -2]);
+  assert.equal(room.turn, 'b', '回合应交给座位顺序上的下一位');
+  assert.equal(room.diceRolled, false);
+  assert.equal(room.diceValue, null);
+  assert.equal(room.consecutiveSixes, 0);
+  assert.equal(room.status, 'playing');
+
+  // 主持人身份转交给蓝方，快照保持一致
+  assert.equal(room.hostToken, room.players.b.token);
+  const blueSnap = fc.snapshot(room, room.players.b.token);
+  assert.equal(blueSnap.isHost, true);
+  assert.equal(blueSnap.canDelete, false, '对局中不能解散');
+  const oldHostSnap = fc.snapshot(room, hostToken);
+  assert.equal(oldHostSnap.isHost, false);
+  assert.equal(oldHostSnap.canStart, false);
+  assert.equal(oldHostSnap.myColor, 'spec');
+});
+
+test('resign by a non-turn player leaves the current turn untouched', async () => {
+  const created = await post('/api/flychess/rooms', { name: '主持', roomName: '认输房2' });
+  const id = created.data.roomId;
+  const hostToken = created.data.token;
+  const blue = await post(`/api/flychess/rooms/${id}/join`, { name: '蓝', seat: 'b' });
+  const green = await post(`/api/flychess/rooms/${id}/join`, { name: '绿', seat: 'g' });
+  await post(`/api/flychess/rooms/${id}/start`, { token: hostToken });
+
+  const room = fc.rooms.get(id);
+  room.turn = 'r';
+  room.diceRolled = true;
+  room.diceValue = 2;
+
+  await post(`/api/flychess/rooms/${id}/resign`, { token: green.data.token });
+  assert.equal(room.turn, 'r');
+  assert.equal(room.diceRolled, true, '当前玩家的骰子不应被重置');
+  assert.equal(room.diceValue, 2);
+  assert.equal(room.players.g, null);
+  assert.equal(blue.data.seat, 'b');
+});
+
+test('resigning down to one player ends the game and declares the survivor winner', async () => {
+  const created = await post('/api/flychess/rooms', { name: '主持', roomName: '认输房3' });
+  const id = created.data.roomId;
+  const hostToken = created.data.token;
+  const blue = await post(`/api/flychess/rooms/${id}/join`, { name: '蓝', seat: 'b' });
+  await post(`/api/flychess/rooms/${id}/start`, { token: hostToken });
+
+  const res = await post(`/api/flychess/rooms/${id}/resign`, { token: hostToken });
+  assert.equal(res.status, 200);
+  const room = fc.rooms.get(id);
+  assert.equal(room.status, 'over');
+  assert.equal(room.winner, 'b');
+  assert.equal(room.endReason, 'resign-all');
+  assert.equal(room.hostToken, blue.data.token, '主持人应转交给唯一剩下的玩家');
+});
+
+/* ---------- 离线座位接管 ---------- */
+test('offline seat holder can be replaced; online holder and AI seats cannot', async () => {
+  const created = await post('/api/flychess/rooms', { name: '主持', roomName: '接管房' });
+  const id = created.data.roomId;
+  const room = fc.rooms.get(id);
+  await post(`/api/flychess/rooms/${id}/join`, { name: '蓝', seat: 'b' });
+
+  // 在线玩家占着的座位 → 409
+  const occupied = await post(`/api/flychess/rooms/${id}/join`, { name: '抢座', seat: 'b' });
+  assert.equal(occupied.status, 409);
+
+  // 离线超过 60 秒 → 可以接替，飞机回基地
+  room.planes.b = [3, 9, 20, 55];
+  room.players.b.lastSeen = Date.now() - (fc.OFFLINE_TAKEOVER_MS + 1000);
+  const take = await post(`/api/flychess/rooms/${id}/join`, { name: '接替者', seat: 'b' });
+  assert.equal(take.status, 200);
+  assert.equal(take.data.seat, 'b');
+  assert.equal(take.data.state.players.b.name, '接替者');
+  assert.deepStrictEqual(room.planes.b, [-1, -1, -1, -1]);
+
+  // AI 座位永远不能被接替
+  room.players.b.isAI = true;
+  room.players.b.lastSeen = Date.now() - 10 * 60 * 1000;
+  const aiSteal = await post(`/api/flychess/rooms/${id}/join`, { name: '偷 AI', seat: 'b' });
+  assert.equal(aiSteal.status, 409);
+  assert.equal(room.players.b.name, '接替者');
+});
+
+test('taking over an offline host seat hands the host role to the new player', async () => {
+  const created = await post('/api/flychess/rooms', { name: '离线主持', roomName: '接管房2' });
+  const id = created.data.roomId;
+  const room = fc.rooms.get(id);
+  room.players.r.lastSeen = Date.now() - (fc.OFFLINE_TAKEOVER_MS + 1000);
+
+  const take = await post(`/api/flychess/rooms/${id}/join`, { name: '新主持', seat: 'r' });
+  assert.equal(take.status, 200);
+  assert.equal(room.hostToken, take.data.token);
+  assert.equal(take.data.state.isHost, true);
+  assert.equal(take.data.state.canStart, false, '只有 1 人时不能开始');
+});
+
+/* ---------- 开始按钮权限 ---------- */
+test('only the host sees canStart and can delete the room', async () => {
+  const created = await post('/api/flychess/rooms', { name: '主持', roomName: '权限房' });
+  const id = created.data.roomId;
+  const blue = await post(`/api/flychess/rooms/${id}/join`, { name: '蓝', seat: 'b' });
+
+  const hostSnap = fc.snapshot(fc.rooms.get(id), created.data.token);
+  assert.equal(hostSnap.isHost, true);
+  assert.equal(hostSnap.canStart, true);
+  assert.equal(hostSnap.canDelete, true);
+
+  const blueSnap = fc.snapshot(fc.rooms.get(id), blue.data.token);
+  assert.equal(blueSnap.isHost, false);
+  assert.equal(blueSnap.canStart, false);
+  assert.equal(blueSnap.canDelete, false);
+
+  const forbidden = await post(`/api/flychess/rooms/${id}/start`, { token: blue.data.token });
+  assert.equal(forbidden.status, 403);
 });
 
 console.log('All tests passed!');

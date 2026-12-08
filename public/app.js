@@ -123,6 +123,24 @@ const REASON = {
 
 const $ = (id) => document.getElementById(id);
 
+/* ---------------- 本地存储（可能在隐私模式/沙箱 iframe 下不可用） ---------------- */
+const memStore = new Map();
+function lsGet(key) {
+  try {
+    const v = window.localStorage.getItem(key);
+    if (v != null) return v;
+  } catch (e) { /* 存储不可用：退回内存副本 */ }
+  return memStore.has(key) ? memStore.get(key) : null;
+}
+function lsSet(key, value) {
+  memStore.set(key, String(value));
+  try {
+    window.localStorage.setItem(key, String(value));
+  } catch (e) { /* 存储不可用：仅保留内存副本 */ }
+}
+
+const savedSkin = lsGet('chess.skin');
+
 const S = {
   view: 'lobby',
   rooms: [],
@@ -141,7 +159,7 @@ const S = {
   polling: false,
   choseSpec: false,
   danmakuOn: true,
-  skin: localStorage.getItem('chess.skin') || 'wood',
+  skin: SKINS[savedSkin] ? savedSkin : 'wood',
   recvAt: 0,
   failures: 0,
   joined: false,
@@ -167,34 +185,66 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
 }
 
-function confirmDialog(title, message, confirmText = '确定', cancelText = '取消') {
+/**
+ * 确认框单例：同一时刻只允许一个对话框存在。
+ * 打开新对话框会先以「取消」结束旧对话框并摘掉其监听器，
+ * 因此一次点击绝不可能同时触发两个动作。
+ * closeConfirmDialog(result) 可编程关闭；result 传 null（默认）表示"作废"，调用方不应再发请求。
+ */
+let confirmState = null;
+
+function closeConfirmDialog(result = null, tag) {
+  if (!confirmState) return false;
+  if (tag && confirmState.tag !== tag) return false;
+  const state = confirmState;
+  confirmState = null;
+  state.teardown();
+  state.resolve(result);
+  return true;
+}
+
+function confirmDialog(title, message, confirmText = '确定', cancelText = '取消', tag = '') {
+  closeConfirmDialog(null); // 先作废任何已打开的对话框，避免监听器叠加
   return new Promise((resolve) => {
     const modal = $('confirmModal');
     const okBtn = $('confirmOk');
     const cancelBtn = $('confirmCancel');
+    const prevFocus = document.activeElement;
     $('confirmTitle').textContent = title;
     $('confirmMessage').textContent = message;
     okBtn.textContent = confirmText;
     cancelBtn.textContent = cancelText;
     modal.classList.remove('hidden');
-    okBtn.focus();
 
-    const finish = (result) => {
-      modal.classList.add('hidden');
+    let done = false;
+    const teardown = () => {
       okBtn.removeEventListener('click', onOk);
       cancelBtn.removeEventListener('click', onCancel);
       modal.removeEventListener('click', onBackdrop);
       document.removeEventListener('keydown', onKey);
+      modal.classList.add('hidden');
+      if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+        prevFocus.focus();
+      }
+    };
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      if (confirmState === state) confirmState = null;
+      teardown();
       resolve(result);
     };
     const onOk = () => finish(true);
     const onCancel = () => finish(false);
     const onBackdrop = (e) => { if (e.target === modal) finish(false); };
     const onKey = (e) => { if (e.key === 'Escape') finish(false); };
+    const state = { tag, teardown, resolve };
+    confirmState = state;
     okBtn.addEventListener('click', onOk);
     cancelBtn.addEventListener('click', onCancel);
     modal.addEventListener('click', onBackdrop);
     document.addEventListener('keydown', onKey);
+    okBtn.focus(); // 焦点移入对话框
   });
 }
 
@@ -208,17 +258,17 @@ const NICK_POOL = [
 ];
 
 function nick() {
-  let n = localStorage.getItem('chess.nick');
+  let n = lsGet('chess.nick');
   if (!n || /^棋友\d{3}$/.test(n)) {
     n = NICK_POOL[Math.floor(Math.random() * NICK_POOL.length)];
-    localStorage.setItem('chess.nick', n);
+    lsSet('chess.nick', n);
   }
   return n;
 }
 
 function setNick(n) {
   n = (n || '').trim().slice(0, 12);
-  if (n) localStorage.setItem('chess.nick', n);
+  if (n) lsSet('chess.nick', n);
 }
 
 function tokenKey(roomId) { return 'chess.token.' + roomId; }
@@ -240,7 +290,7 @@ function fmtTime(ts) {
  * ============================================================ */
 async function loadRooms() {
   try {
-    const res = await fetch('/api/rooms', { cache: 'no-store' });
+    const res = await fetch('api/rooms', { cache: 'no-store' });
     const data = await res.json();
     if (!data.ok) throw new Error();
     S.rooms = data.rooms || [];
@@ -256,6 +306,12 @@ function renderRoomList() {
   $('statRooms').textContent = list.length;
   $('statLive').textContent = list.filter((r) => r.status === 'playing').length;
 
+  // 自动刷新会重建 DOM：记住当前聚焦的棋室卡片，重建后把焦点还回去
+  const focused = document.activeElement && document.activeElement.closest
+    ? document.activeElement.closest('.room-card')
+    : null;
+  const focusedId = focused ? focused.dataset.id : null;
+
   if (!list.length) {
     grid.innerHTML = '<div class="empty-hint">还没有棋室，创建一间并邀请朋友来对弈吧</div>';
     return;
@@ -270,7 +326,7 @@ function renderRoomList() {
     const redName = r.red ? esc(r.red) : '虚位以待';
     const blackName = r.black ? esc(r.black) : '虚位以待';
     return `
-      <div class="room-card" data-id="${esc(r.id)}">
+      <div class="room-card" role="button" tabindex="0" data-id="${esc(r.id)}" aria-label="进入棋室 ${esc(r.name)}">
         <div class="room-card-head">
           <div class="room-card-name">${esc(r.name)}</div>
           ${chip}
@@ -285,7 +341,15 @@ function renderRoomList() {
   }).join('');
 
   grid.querySelectorAll('.room-card').forEach((el) => {
-    el.addEventListener('click', () => enterRoom(el.dataset.id));
+    const open = () => enterRoom(el.dataset.id);
+    el.addEventListener('click', open);
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    });
+    if (focusedId && el.dataset.id === focusedId) el.focus();
   });
 }
 
@@ -300,14 +364,14 @@ async function createRoom() {
     const humanColor = $('colorSelect')?.value || 'r';
     const body = { name, roomName: $('roomNameInput').value.trim() };
     if (mode === 'ai') { body.mode = 'ai'; body.aiLevel = aiLevel; body.humanColor = humanColor; }
-    const res = await fetch('/api/rooms', {
+    const res = await fetch('api/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || '创建失败');
-    localStorage.setItem(tokenKey(data.roomId), data.token);
+    lsSet(tokenKey(data.roomId), data.token);
     enterRoom(data.roomId);
   } catch (e) {
     toast(e.message || '创建失败');
@@ -322,7 +386,7 @@ async function createRoom() {
 function enterRoom(roomId) {
   leaveRoom(true);
   S.roomId = roomId;
-  S.token = localStorage.getItem(tokenKey(roomId)) || '';
+  S.token = lsGet(tokenKey(roomId)) || '';
   S.room = null;
   S.seq = 0;
   S.sel = null;
@@ -355,12 +419,14 @@ function enterRoom(roomId) {
 }
 
 function leaveRoom(silent) {
-  S.polling = false;
+  stopPolling();
+  closeConfirmDialog(null);
   clearInterval(S.clockTimer);
   S.clockTimer = null;
   S.roomId = null;
   S.room = null;
   S.seq = 0;
+  S.sel = null;
   if (silent) return;
   S.view = 'lobby';
   if (location.hash) history.replaceState(null, '', location.pathname);
@@ -376,30 +442,55 @@ function backToLobby() {
 /* ============================================================
  * 轮询同步
  * ============================================================ */
+/* 每次进入棋室都会换一代：旧循环在任意 await 之后发现代号变了就自行退出，
+ * 因此同一棋室短时间内重复进入也不会出现两条并行的长轮询。 */
+let pollGen = 0;
+let pollAbort = null;
+
+function stopPolling() {
+  pollGen += 1;
+  S.polling = false;
+  if (pollAbort) {
+    pollAbort.abort();
+    pollAbort = null;
+  }
+}
+
 async function pollLoop(roomId) {
-  if (S.polling) return;
+  stopPolling(); // 结束任何仍在跑的旧循环（含同一棋室的重复进入）
+  const gen = pollGen;
+  const controller = new AbortController();
+  pollAbort = controller;
   S.polling = true;
-  while (S.polling && S.roomId === roomId) {
+  const stale = () => gen !== pollGen || S.roomId !== roomId;
+
+  while (!stale()) {
     const started = Date.now();
     try {
-      const url = `/api/rooms/${roomId}/sync?token=${encodeURIComponent(S.token)}&since=${S.seq}`;
-      const res = await fetch(url, { cache: 'no-store' });
+      const url = `api/rooms/${roomId}/sync?token=${encodeURIComponent(S.token)}&since=${S.seq}`;
+      const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
+      if (stale()) return;
       if (res.status === 404) {
         toast('棋室不存在或已过期');
-        leaveRoom(false);
+        if (S.roomId === roomId) leaveRoom(false);
         return;
       }
       const data = await res.json();
-      if (S.roomId !== roomId) return;
+      if (stale()) return;
       if (data.ok && data.state) applyState(data.state);
       S.failures = 0;
     } catch (e) {
+      if (stale()) return;
       S.failures += 1;
       await sleep(Math.min(5000, 600 * S.failures));
+      if (stale()) return;
     }
     // 若服务端立即返回（有更新），避免过度空转
     const cost = Date.now() - started;
-    if (cost < 300) await sleep(300 - cost);
+    if (cost < 300) {
+      await sleep(300 - cost);
+      if (stale()) return;
+    }
   }
 }
 
@@ -411,6 +502,15 @@ function applyState(st) {
   S.seq = st.seq;
   S.role = st.myColor;
   S.recvAt = performance.now();
+
+  // myRole 为 null 说明观看者既不是棋手也不在观战名单（座位被接替 / 观战资格被清理）：
+  // 重置本地身份，让加入面板重新出现，否则会卡在"既不能下棋也不能聊天"的状态。
+  const holdsSeat = st.myRole === 'r' || st.myRole === 'b' || st.myRole === 'spec';
+  if (!holdsSeat) {
+    S.joined = false;
+    S.choseSpec = false;
+    S.sel = null;
+  }
 
   if (st.myColor !== 'spec') {
     S.joined = true;
@@ -438,21 +538,34 @@ function applyState(st) {
   updateSpecList(st);
   scheduleDraw();
 
-  if (prevMy !== st.myColor) S.sel = null;
+  if (prevMy !== st.myColor) {
+    S.sel = null;
+    // 视角可能翻转（红/黑），底图缓存需重建
+    bgCache = null;
+    bgCacheKey = '';
+  }
 }
 
 /** 对手发起悔棋时自动弹出确认框，同一请求只弹一次 */
 function maybeAskUndo(st) {
   const pending = st.undo && st.undo.pending;
   if (!pending) {
+    // 请求已超时/被撤回/被落子作废：关掉可能还开着的悔棋确认框，避免残留
     S.undoPromptAt = 0;
+    closeConfirmDialog(null, 'undo-ask');
     return;
   }
   if (!pending.canRespond || S.undoPromptAt === pending.at) return;
   S.undoPromptAt = pending.at;
   const name = (st.players[pending.by] && st.players[pending.by].name) || '对方';
-  confirmDialog('悔棋请求', `${name} 想悔棋，是否同意回退到对方走棋前？`, '同意', '拒绝')
-    .then((ok) => postAction('undo', { action: ok ? 'accept' : 'reject' }));
+  const at = pending.at;
+  confirmDialog('悔棋请求', `${name} 想悔棋，是否同意回退到对方走棋前？`, '同意', '拒绝', 'undo-ask')
+    .then((ok) => {
+      if (ok === null) return; // 对话框被作废（已被新对话框顶掉或请求已失效），不做任何操作
+      const cur = S.room && S.room.undo && S.room.undo.pending;
+      if (!cur || cur.at !== at || !cur.canRespond) return; // 请求已失效，不再回应
+      postAction('undo', { action: ok ? 'accept' : 'reject' });
+    });
 }
 
 function renderSeats(st) {
@@ -480,6 +593,7 @@ function renderMyRole(st) {
   const el = $('myRole');
   if (st.myColor === 'r') { el.textContent = '红方棋手'; el.style.color = '#ff9d92'; }
   else if (st.myColor === 'b') { el.textContent = '黑方棋手'; el.style.color = '#a9c8ff'; }
+  else if (st.myRole == null) { el.textContent = '未入座'; el.style.color = ''; }
   else { el.textContent = '观战者'; el.style.color = ''; }
 }
 
@@ -551,7 +665,7 @@ function renderMoveLog(st) {
   const hist = st.history || [];
   $('moveCount').textContent = st.moveCount;
   const tail = hist.length ? hist[hist.length - 1] : null;
-  const sig = hist.length + ':' + (tail ? tail.n + tail.text : '');
+  const sig = (st.histStart || 0) + ':' + hist.length + ':' + (tail ? tail.n + tail.text : '');
   if (sig === S.histSig) return;
   S.histSig = sig;
 
@@ -562,17 +676,31 @@ function renderMoveLog(st) {
     return;
   }
 
-  let html = '';
-  for (let i = 0; i < hist.length; i += 2) {
-    const r = hist[i];
-    const b = hist[i + 1];
-    const isLast = i + 2 >= hist.length;
-    html += `<div class="mv-row${isLast ? ' last' : ''}">`
-      + `<span class="mv-n">${r ? r.n : ''}</span>`
-      + `<span class="mv-r">${esc(r ? r.text : '')}</span>`
-      + `<span class="mv-b">${esc(b ? b.text : '')}</span>`
-      + '</div>';
+  // 按绝对手数配对：红方走奇数手、黑方走偶数手，窗口从奇数手开始时也不会错列
+  const rows = [];
+  const byRound = new Map();
+  for (const mv of hist) {
+    const round = Math.floor((mv.n - 1) / 2);
+    let row = byRound.get(round);
+    if (!row) {
+      row = { n: mv.n, r: '', b: '' };
+      byRound.set(round, row);
+      rows.push(row);
+    }
+    if (mv.n < row.n) row.n = mv.n;
+    if (mv.color === 'b') row.b = mv.text;
+    else row.r = mv.text;
   }
+
+  let html = '';
+  rows.forEach((row, i) => {
+    const isLast = i === rows.length - 1;
+    html += `<div class="mv-row${isLast ? ' last' : ''}">`
+      + `<span class="mv-n">${row.n}</span>`
+      + `<span class="mv-r">${esc(row.r)}</span>`
+      + `<span class="mv-b">${esc(row.b)}</span>`
+      + '</div>';
+  });
   el.innerHTML = html;
   el.scrollTop = el.scrollHeight;
   renderLastMove(hist[hist.length - 1]);
@@ -624,11 +752,12 @@ function showJoinOverlay(st) {
 }
 
 async function joinRoom(seat) {
-  if (!S.roomId) return;
+  const roomId = S.roomId;
+  if (!roomId) return;
   const name = nick();
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const res = await fetch(`/api/rooms/${S.roomId}/join`, {
+      const res = await fetch(`api/rooms/${roomId}/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name, seat, token: S.token }),
@@ -651,8 +780,9 @@ async function joinRoom(seat) {
         toast(data.error || '加入失败');
         return;
       }
+      if (S.roomId !== roomId) return; // 期间已离开或切换棋室：丢弃过期响应
       S.token = data.token;
-      localStorage.setItem(tokenKey(S.roomId), data.token);
+      lsSet(tokenKey(roomId), data.token);
       if (seat === 'spec') S.choseSpec = true;
       S.joined = true;
       $('joinOverlay').classList.add('hidden');
@@ -670,38 +800,37 @@ async function joinRoom(seat) {
  * 走棋 / 聊天
  * ============================================================ */
 async function postAction(action, body) {
-  if (!S.roomId) return null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const roomId = S.roomId;
+  if (!roomId) return null;
+  // move / undo / resign / rematch / chat 都不是幂等操作：响应解析失败时绝不能重发，
+  // 否则服务端已接受的操作会被重复提交（落子被判"不是你的回合"、悔棋被扣两次）。
+  try {
+    const res = await fetch(`api/rooms/${roomId}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ token: S.token }, body || {})),
+    });
+    let data = null;
     try {
-      const res = await fetch(`/api/rooms/${S.roomId}/${action}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.assign({ token: S.token }, body || {})),
-      });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch (e) {
-        data = null;
-      }
-      if (!data) {
-        if (attempt === 0) { await sleep(300); continue; }
-        toast('网络异常，请稍后重试');
-        return null;
-      }
-      if (!res.ok || !data.ok) {
-        toast(data.error || '操作失败');
-        return null;
-      }
-      if (data.state) applyState(data.state);
-      return data;
+      data = await res.json();
     } catch (e) {
-      if (attempt === 0) { await sleep(300); continue; }
-      toast('网络异常，请检查网络后重试');
+      data = null;
+    }
+    if (!data) {
+      toast('服务器响应异常，操作结果未确认，请查看棋局');
       return null;
     }
+    if (!res.ok || !data.ok) {
+      toast(data.error || '操作失败');
+      return null;
+    }
+    if (S.roomId !== roomId) return null; // 期间已离开或切换棋室：丢弃过期响应
+    if (data.state) applyState(data.state);
+    return data;
+  } catch (e) {
+    toast('网络异常，请检查网络后重试');
+    return null;
   }
-  return null;
 }
 
 async function sendMove(from, to) {
@@ -714,11 +843,16 @@ async function sendMove(from, to) {
   S.busy = true;
   S.sel = null;
   const prevTo = st.board[to[0]][to[1]];
+  const prevTimeLeft = st.timeLeft;
+  const prevRecvAt = S.recvAt;
   st.board[to[0]][to[1]] = piece;
   st.board[from[0]][from[1]] = null;
   st.lastMove = { from, to, text: '' };
   st.moveCount += 1;
   st.turn = st.turn === 'r' ? 'b' : 'r';
+  // 轮到对方：对方的时钟应从满值重新倒数，否则慢网络下会看到自己的钟还在走
+  st.timeLeft = st.limit;
+  S.recvAt = performance.now();
   scheduleDraw();
 
   const ok = await postAction('move', { from, to });
@@ -729,6 +863,8 @@ async function sendMove(from, to) {
     st.lastMove = null;
     st.moveCount -= 1;
     st.turn = st.turn === 'r' ? 'b' : 'r';
+    st.timeLeft = prevTimeLeft;
+    S.recvAt = prevRecvAt;
     scheduleDraw();
   }
   S.busy = false;
@@ -849,12 +985,11 @@ const geo = { w: 0, h: 0, cell: 0, ox: 0, oy: 0 };
 
 /* ---------- 离屏缓存 ---------- */
 let bgCache = null;        // 棋盘底图（底色/木纹/格线/河界/兵炮位）
-let bgCacheKey = '';       // 缓存命中 key: skin+w+h+cell
+let bgCacheKey = '';       // 缓存命中 key: skin+flip+w+h+cell
 let pieceCache = null;     // 棋子 sprite 映射：{ rK: canvas, bK: canvas, ... }
 let pieceCacheKey = '';    // 缓存命中 key: skin+cell
 let needDraw = false;      // 脏标记
-let rafScheduled = false;
-let checkAnimRAF = 0;      // 将军脉冲 rAF handle
+let drawRAF = 0;           // 唯一的 rAF 句柄：重绘与将军脉冲共用一个循环
 
 function resizeCanvas() {
   const rect = canvas.getBoundingClientRect();
@@ -889,36 +1024,31 @@ function roundRectOn(g, x, y, w, h, r) {
 }
 function roundRect(x, y, w, h, r) { roundRectOn(ctx, x, y, w, h, r); }
 
-function px(c) { return geo.ox + c * geo.cell; }
-function py(r) { return geo.oy + r * geo.cell; }
+/** 黑方视角：棋盘整体旋转 180°，自己的棋子在下 */
+function boardFlipped() {
+  return !!(S.room && S.room.myColor === 'b');
+}
+
+function px(c) { return geo.ox + (boardFlipped() ? 8 - c : c) * geo.cell; }
+function py(r) { return geo.oy + (boardFlipped() ? 9 - r : r) * geo.cell; }
 
 function scheduleDraw() {
   needDraw = true;
-  if (rafScheduled) return;
-  rafScheduled = true;
-  requestAnimationFrame(() => {
-    rafScheduled = false;
-    if (!needDraw) return;
-    needDraw = false;
-    drawBoard();
-    // 将军脉冲 rAF 循环
-    const st = S.room;
-    if (st && st.check && st.status === 'playing') {
-      checkAnimRAF = requestAnimationFrame(checkAnimTick);
-    } else {
-      cancelAnimationFrame(checkAnimRAF);
-    }
-  });
+  if (drawRAF) return;
+  drawRAF = requestAnimationFrame(drawTick);
 }
 
-function checkAnimTick() {
+/** 单一 rAF 循环：需要重绘或正在播放将军脉冲时继续，否则自行停止 */
+function drawTick() {
+  drawRAF = 0;
   const st = S.room;
-  if (!st || !st.check || st.status !== 'playing') return;
-  // 只重绘将军光圈区域 —— 最小化重绘：完整重绘在 rAF 中也没问题
-  // 这里简单地整个棋盘再画一遍，因为棋子也有动画但暂不处理
-  needDraw = false;
-  drawBoard();
-  checkAnimRAF = requestAnimationFrame(checkAnimTick);
+  // 棋盘尚未布局时不做无意义的空转
+  const pulsing = !!(st && st.check && st.status === 'playing') && !!geo.cell;
+  if (needDraw || pulsing) {
+    needDraw = false;
+    drawBoard();
+  }
+  if (pulsing) drawRAF = requestAnimationFrame(drawTick);
 }
 
 function drawBoard() {
@@ -927,7 +1057,7 @@ function drawBoard() {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
   // 1. 棋盘底图（离屏缓存）
-  const key = S.skin + '|' + w + '|' + h + '|' + cell.toFixed(1);
+  const key = S.skin + '|' + (boardFlipped() ? 'f' : 'n') + '|' + w + '|' + h + '|' + cell.toFixed(1);
   if (!bgCache || bgCacheKey !== key) buildBgCache(key);
   CanvasUtils.drawBackground(ctx, bgCache, w, h);
 
@@ -1095,14 +1225,22 @@ function buildBgCache(key) {
   g.moveTo(px(5), py(7)); g.lineTo(px(3), py(9));
   g.stroke();
 
-  // 楚河漢界
+  // 楚河漢界（黑方视角下整体旋转 180°，保证从自己这一侧看是正的）
   g.save();
   g.fillStyle = pal.river;
   g.font = `600 ${Math.round(cell * 0.52)}px "Kaiti SC", "STKaiti", "KaiTi", "Songti SC", "Noto Serif CJK TC", serif`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.fillText('楚  河', px(2), py(4.5));
-  g.fillText('漢  界', px(6), py(4.5));
+  const flip = boardFlipped();
+  const riverText = (text, x) => {
+    g.save();
+    g.translate(x, py(4.5));
+    if (flip) g.rotate(Math.PI);
+    g.fillText(text, 0, 0);
+    g.restore();
+  };
+  riverText('楚  河', flip ? px(6) : px(2));
+  riverText('漢  界', flip ? px(2) : px(6));
   g.restore();
 
   // 兵炮位标记
@@ -1220,9 +1358,13 @@ function hitTest(clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
   const x = clientX - rect.left;
   const y = clientY - rect.top;
-  const c = Math.round((x - geo.ox) / geo.cell);
-  const r = Math.round((y - geo.oy) / geo.cell);
-  if (r < 0 || r > 9 || c < 0 || c > 8) return null;
+  // 先求视觉格坐标，再按视角换算回棋盘坐标（NaN/Infinity 会被下面的范围判断挡掉）
+  const vc = Math.round((x - geo.ox) / geo.cell);
+  const vr = Math.round((y - geo.oy) / geo.cell);
+  if (!(vr >= 0 && vr <= 9 && vc >= 0 && vc <= 8)) return null;
+  const flip = boardFlipped();
+  const c = (flip ? 8 - vc : vc) || 0; // || 0 归一化 Math.round 可能产生的 -0
+  const r = (flip ? 9 - vr : vr) || 0;
   const dx = x - px(c);
   const dy = y - py(r);
   if (Math.hypot(dx, dy) > geo.cell * 0.55) return null;
@@ -1271,7 +1413,7 @@ canvas.addEventListener('click', (e) => {
 function setSkin(id) {
   if (!SKINS[id]) return;
   S.skin = id;
-  localStorage.setItem('chess.skin', id);
+  lsSet('chess.skin', id);
   bgCache = null;
   pieceCache = null;
   bgCacheKey = '';
@@ -1330,7 +1472,7 @@ function bind() {
 
   $('resignBtn').addEventListener('click', async () => {
     const ok = await confirmDialog('认输', '确定认输吗？本局将判对方获胜。', '确定认输');
-    if (!ok) return;
+    if (ok !== true) return;
     await postAction('resign');
   });
   $('rematchBtn').addEventListener('click', () => postAction('rematch'));
@@ -1338,12 +1480,12 @@ function bind() {
     const u = S.room && S.room.undo;
     if (!u || !u.canRequest) return;
     const ok = await confirmDialog('悔棋', '悔棋会撤销你最近一手；若对方已经应手，也会一并撤销。每人每局限 3 次。', '确认悔棋');
-    if (!ok) return;
+    if (ok !== true) return;
     await postAction('undo', { action: 'request' });
   });
 
   $('inviteBtn').addEventListener('click', async () => {
-    const url = location.origin + location.pathname + '#r=' + (S.roomId || '');
+    const url = location.href.split('#')[0] + '#r=' + (S.roomId || '');
     try {
       await navigator.clipboard.writeText(url);
       toast('邀请链接已复制');
@@ -1354,14 +1496,17 @@ function bind() {
 
   $('deleteBtn').addEventListener('click', async () => {
     const ok = await confirmDialog('解散棋室', '确认解散棋室？所有玩家和观战者都会被清退。此操作不可撤销。', '确定解散');
-    if (!ok) return;
+    if (ok !== true) return;
+    const roomId = S.roomId;
+    if (!roomId) return;
     try {
-      const r = await fetch(`/api/rooms/${S.roomId}/delete`, {
+      const r = await fetch(`api/rooms/${roomId}/delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: S.token }),
       });
       const j = await r.json();
+      if (S.roomId !== roomId) return; // 期间已离开或切换棋室：丢弃过期响应
       if (j.ok) {
         leaveRoom(false);
         toast('棋室已解散');

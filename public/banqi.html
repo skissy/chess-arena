@@ -22,7 +22,7 @@
     </div>
   </div>
   <div class="topbar-right">
-    <a class="btn btn-ghost btn-sm topbar-home" href="/">← 游戏大厅</a>
+    <a class="btn btn-ghost btn-sm topbar-home" href="./">← 游戏大厅</a>
     <div class="stat"><em id="statRooms">0</em><span>棋室</span></div>
     <div class="stat"><em id="statLive">0</em><span>对局中</span></div>
   </div>
@@ -63,7 +63,7 @@
     <button id="deleteBtn" class="btn btn-ghost btn-sm" title="只有创建者可删">解散棋室</button>
   </div>
 
-  <div class="room-layout">
+  <div class="room-layout bq-layout">
     <!-- 左侧：玩家与操作 -->
     <aside class="panel side-panel">
       <div class="side-block">
@@ -74,6 +74,7 @@
               <strong>虚位以待</strong>
               <span>房主 · 先手翻牌</span>
             </div>
+            <button class="btn btn-ghost btn-sm bq-takeover hidden" data-slot="a" type="button">入座</button>
           </div>
           <div class="bq-player" id="playerB">
             <span class="bq-player-dot empty"></span>
@@ -81,9 +82,14 @@
               <strong>虚位以待</strong>
               <span>挑战者</span>
             </div>
+            <button class="btn btn-ghost btn-sm bq-takeover hidden" data-slot="b" type="button">入座</button>
           </div>
         </div>
         <div id="turnHint" class="hint">等待对手加入…</div>
+        <div id="turnClockBox" class="bq-clock">
+          <span>回合倒计时</span>
+          <strong id="turnClock">--</strong>
+        </div>
       </div>
 
       <div class="side-block bq-stats">
@@ -146,7 +152,7 @@
     <!-- 右侧：聊天 -->
     <aside class="panel chat-panel">
       <div class="chat-head">
-        <span>棋室弹幕</span>
+        <span>棋室聊天</span>
       </div>
       <div id="chatList" class="chat-list"></div>
       <form id="chatForm" class="chat-form">

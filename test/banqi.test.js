@@ -120,6 +120,56 @@ test('snapshot never leaks hidden card identities', () => {
   }
 });
 
+test('snapshot exposes takeover only for seats offline over 60s', () => {
+  const room = bn.createRoom('接替标记', '甲');
+  addSecondPlayer(room);
+  bn.resetGame(room);
+
+  let state = bn.snapshot(room, 'blue-token');
+  assert.equal(state.takeover.a, false);
+  assert.equal(state.takeover.b, false);
+
+  room.players.b.lastSeen = Date.now() - 61 * 1000;
+  state = bn.snapshot(room, 'blue-token');
+  assert.equal(state.takeover.a, false);
+  assert.equal(state.takeover.b, true);
+});
+
+test('lobby and room view both count only online spectators', () => {
+  const room = bn.createRoom('观战计数', '甲');
+  room.spectators.set('s-online', { name: '在线观众', lastSeen: Date.now() });
+  room.spectators.set('s-stale', { name: '离线观众', lastSeen: Date.now() - 10 * 60 * 1000 });
+
+  const listed = bn.publicRoomList().find((r) => r.id === room.id);
+  assert.equal(listed.spectators, 1);
+
+  const state = bn.snapshot(room, 's-online');
+  assert.equal(state.spectatorsCount, 1);
+  assert.deepEqual(state.spectators, ['在线观众']);
+});
+
+test('chat entries carry the sender colour and unique ids', () => {
+  const room = bn.createRoom('弹幕', '甲');
+  addSecondPlayer(room);
+  bn.resetGame(room);
+  room.board[0] = { a: 5, c: 'b', up: false };
+
+  // 一次请求里产生多条消息（翻牌 + 结束判定）时 id 也不能重复
+  bn.applyFlip(room, 'a', 0);
+  const ids = room.chat.map((c) => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (let i = 1; i < ids.length; i++) assert.ok(ids[i] > ids[i - 1], 'id 必须递增');
+
+  const flipMsg = room.chat.find((c) => c.role === 'a');
+  assert.equal(flipMsg.color, 'b');
+  assert.equal(flipMsg.slot, 'a');
+
+  // 重开后旧消息颜色不变
+  room.players.a.color = 'r';
+  room.players.b.color = 'b';
+  assert.equal(room.chat.find((c) => c.role === 'a').color, 'b');
+});
+
 /* ---------- 移动与吃子 ---------- */
 
 test('moving onto an adjacent enemy captures it', () => {
@@ -295,4 +345,130 @@ test('api e2e: create, join, flip, chat, spectate, resign', async (t) => {
   assert.equal(resigned.state.status, 'over');
   assert.equal(resigned.state.endReason, 'resign');
   assert.ok(['r', 'b'].includes(resigned.state.winner));
+  assert.equal(resigned.state.winnerSlot, 'a');
 });
+
+test('api e2e: resign before the first flip does not invent a colour', async (t) => {
+  const { startServer, stopServer } = require('../server');
+  const server = await startServer(0, '127.0.0.1');
+  t.after(() => stopServer());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const jsonPost = (path, body) => fetch(base + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((r) => r.json());
+
+  const created = await jsonPost('/api/banqi/rooms', { name: '认输甲', roomName: '首翻前认输' });
+  const joined = await jsonPost(`/api/banqi/rooms/${created.roomId}/join`, { name: '认输乙' });
+  assert.equal(joined.state.colorAssigned, false);
+
+  const resigned = await jsonPost(`/api/banqi/rooms/${created.roomId}/resign`, { token: created.token });
+  assert.equal(resigned.ok, true);
+  assert.equal(resigned.state.status, 'over');
+  assert.equal(resigned.state.endReason, 'resign');
+  // 阵营未定：不能宣布某个颜色获胜，只能按座位宣布
+  assert.equal(resigned.state.winner, null);
+  assert.equal(resigned.state.winnerSlot, 'b');
+  assert.equal(resigned.state.players.a.color, null);
+  assert.equal(resigned.state.players.b.color, null);
+
+  const last = resigned.state.chat[resigned.state.chat.length - 1];
+  assert.ok(last.text.includes('认输乙'), '应点名获胜座位');
+  assert.ok(!last.text.includes('红方') && !last.text.includes('蓝方'), '不应出现无人持有的颜色');
+});
+
+test('api e2e: seat offline over 60s can be taken over, online seat cannot', async (t) => {
+  const { startServer, stopServer } = require('../server');
+  const server = await startServer(0, '127.0.0.1');
+  t.after(() => stopServer());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const jsonPost = (path, body) => fetch(base + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((r) => r.json());
+
+  const created = await jsonPost('/api/banqi/rooms', { name: '接替甲', roomName: '接替棋室' });
+  const joined = await jsonPost(`/api/banqi/rooms/${created.roomId}/join`, { name: '接替乙' });
+  assert.equal(joined.slot, 'b');
+
+  // 观战者
+  const spec = await jsonPost(`/api/banqi/rooms/${created.roomId}/join`, { name: '接替丙' });
+  assert.equal(spec.slot, 'spec');
+  const room = bn.rooms.get(created.roomId);
+  assert.equal(room.spectators.get(spec.token).name, '接替丙');
+
+  // 座位持有者在线 → 指定座位入座被拒绝
+  const refused = await jsonPost(`/api/banqi/rooms/${created.roomId}/join`, {
+    token: spec.token,
+    name: '接替丙',
+    seat: 'b',
+  });
+  assert.equal(refused.ok, false);
+  assert.ok(refused.error.includes('占用'));
+
+  // 房主翻牌定阵营，接替者必须继承该座位的阵营
+  const flipped = await jsonPost(`/api/banqi/rooms/${created.roomId}/flip`, {
+    token: created.token,
+    index: 0,
+  });
+  const seatColor = flipped.state.players.b.color;
+  assert.ok(seatColor);
+
+  room.players.b.lastSeen = Date.now() - 61 * 1000;
+
+  const taken = await jsonPost(`/api/banqi/rooms/${created.roomId}/join`, {
+    token: spec.token,
+    name: '接替丙',
+    seat: 'b',
+  });
+  assert.equal(taken.ok, true);
+  assert.equal(taken.slot, 'b');
+  assert.equal(room.players.b.name, '接替丙');
+  assert.equal(room.players.b.color, seatColor, '接替者继承阵营');
+  assert.equal(room.spectators.has(spec.token), false, '观战身份应被移除');
+  assert.ok(room.chat.some((c) => c.role === 'sys' && c.text.includes('接替')), '应发出接替系统消息');
+
+  // 原持有者的 token 失效，不再占座
+  const oldState = bn.snapshot(room, joined.token);
+  assert.notEqual(oldState.mySlot, 'b');
+
+  // 原昵称已释放：新来者可以直接用「接替乙」
+  const again = await jsonPost(`/api/banqi/rooms/${created.roomId}/join`, { name: '接替乙' });
+  assert.equal(again.slot, 'spec');
+  assert.equal(room.spectators.get(again.token).name, '接替乙');
+});
+
+test('api e2e: chat ids stay unique and monotonic within a room', async (t) => {
+  const { startServer, stopServer } = require('../server');
+  const server = await startServer(0, '127.0.0.1');
+  t.after(() => stopServer());
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const jsonPost = (path, body) => fetch(base + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((r) => r.json());
+
+  const created = await jsonPost('/api/banqi/rooms', { name: '弹幕甲', roomName: '弹幕 id' });
+  const joined = await jsonPost(`/api/banqi/rooms/${created.roomId}/join`, { name: '弹幕乙' });
+
+  // 入座 + 开局：同一请求内的两条系统消息 id 不能重复
+  const firstIds = joined.state.chat.map((c) => c.id);
+  assert.ok(firstIds.length >= 2);
+  assert.equal(new Set(firstIds).size, firstIds.length);
+
+  await jsonPost(`/api/banqi/rooms/${created.roomId}/chat`, { token: joined.token, text: '你好' });
+  const synced = await fetch(
+    `${base}/api/banqi/rooms/${created.roomId}/sync?token=${encodeURIComponent(joined.token)}&since=0`
+  ).then((r) => r.json());
+
+  const ids = synced.state.chat.map((c) => c.id);
+  assert.equal(new Set(ids).size, ids.length);
+  for (let i = 1; i < ids.length; i++) assert.ok(ids[i] > ids[i - 1], 'id 必须递增');
+});
+

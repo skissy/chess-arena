@@ -174,6 +174,15 @@
   font-weight: 600;
 }
 
+/* 回合倒计时 */
+.turn-clock {
+  margin-top: 6px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.turn-clock.urgent { color: #ff9d92; font-weight: 600; }
+
 /* ===== Canvas 棋盘 ===== */
 .fly-board-frame {
   max-width: 720px;
@@ -210,13 +219,6 @@
 .msg.b .who { color: #a9c8ff; }
 .msg.g .who { color: #7de9b9; }
 .msg.y .who { color: #ffd966; }
-
-/* ===== 加入座位按钮 ===== */
-.join-actions .btn { margin-bottom: 6px; text-align: center; }
-.btn-red-seat { background: linear-gradient(140deg, #ff7b72, var(--fc-red)); color: #fff; }
-.btn-blue-seat { background: linear-gradient(140deg, #6fa8ff, var(--fc-blue)); color: #fff; }
-.btn-green-seat { background: linear-gradient(140deg, #6fe4b6, var(--fc-green)); color: #0a0d13; }
-.btn-yellow-seat { background: linear-gradient(140deg, #ffe082, var(--fc-yellow)); color: #6a4a00; }
 
 /* 响应式 */
 @media (max-width: 1120px) {

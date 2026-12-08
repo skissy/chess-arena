@@ -6,6 +6,8 @@
 
 const SEATS = ['r', 'b', 'g', 'y'];
 const SEAT_NAMES = { r: '红方', b: '蓝方', g: '绿方', y: '黄方' };
+// flychess.html 里的 DOM id 后缀
+const SEAT_DOM = { r: 'Red', b: 'Blue', g: 'Green', y: 'Yellow' };
 const SEAT_COLORS = {
   r: { main: '#e2574c', light: '#ff9d92', dark: '#a33e36' },
   b: { main: '#4b83e8', light: '#a9c8ff', dark: '#2e5fb0' },
@@ -32,6 +34,7 @@ const S = {
   seq: 0,
   polling: false,
   clockTimer: null,
+  turnDeadline: 0,
   recvAt: 0,
   failures: 0,
 };
@@ -44,6 +47,17 @@ function esc(s) {
 }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
+// localStorage 在隐私模式/被禁用时可能抛异常，统一包一层
+function lsGet(key) {
+  try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+function lsSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (e) { /* 忽略 */ }
+}
+function lsRemove(key) {
+  try { localStorage.removeItem(key); } catch (e) { /* 忽略 */ }
+}
+
 let toastTimer = null;
 function toast(msg) {
   const el = $('toast');
@@ -54,16 +68,16 @@ function toast(msg) {
 }
 
 function nick() {
-  let n = localStorage.getItem('flychess.nick');
+  let n = lsGet('flychess.nick');
   if (!n) {
     n = NICK_POOL[Math.floor(Math.random() * NICK_POOL.length)];
-    localStorage.setItem('flychess.nick', n);
+    lsSet('flychess.nick', n);
   }
   return n;
 }
 function setNick(n) {
   n = (n || '').trim().slice(0, 12);
-  if (n) localStorage.setItem('flychess.nick', n);
+  if (n) lsSet('flychess.nick', n);
 }
 function tokenKey(roomId) { return 'flychess.token.' + roomId; }
 
@@ -101,7 +115,7 @@ async function confirmDialog(title, message, confirmText = '确定') {
 
 async function loadLobby() {
   try {
-    const r = await fetch('/api/flychess/rooms', { cache: 'no-store' });
+    const r = await fetch('api/flychess/rooms', { cache: 'no-store' });
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || '加载失败');
     S.rooms = d.rooms || [];
@@ -170,14 +184,14 @@ async function createRoom() {
   if (usedName !== n) setNick(usedName);
 
   try {
-    const r = await fetch('/api/flychess/rooms', {
+    const r = await fetch('api/flychess/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: usedName, roomName }),
     });
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || '创建失败');
-    localStorage.setItem(tokenKey(d.roomId), d.token);
+    lsSet(tokenKey(d.roomId), d.token);
     enterRoom(d.roomId, d.token);
   } catch (e) {
     toast('创建失败：' + e.message);
@@ -185,14 +199,14 @@ async function createRoom() {
 }
 
 async function joinRoom(roomId) {
-  const existingToken = localStorage.getItem(tokenKey(roomId));
+  const existingToken = lsGet(tokenKey(roomId)) || '';
   const myNick = nick();
   try {
-    const r = await fetch(`/api/flychess/rooms/${roomId}/join`, {
+    const r = await fetch(`api/flychess/rooms/${roomId}/join`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        token: existingToken || '',
+        token: existingToken,
         name: myNick,
         seat: 'auto',
       }),
@@ -200,18 +214,18 @@ async function joinRoom(roomId) {
     const d = await r.json();
     if (!d.ok) {
       // 如果满了，尝试观战
-      const r2 = await fetch(`/api/flychess/rooms/${roomId}/join`, {
+      const r2 = await fetch(`api/flychess/rooms/${roomId}/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: existingToken || '', name: myNick, seat: 'spec' }),
+        body: JSON.stringify({ token: existingToken, name: myNick, seat: 'spec' }),
       });
       const d2 = await r2.json();
       if (!d2.ok) throw new Error(d2.error || d.error || '加入失败');
-      localStorage.setItem(tokenKey(roomId), d2.token);
+      lsSet(tokenKey(roomId), d2.token);
       enterRoom(roomId, d2.token);
       return;
     }
-    localStorage.setItem(tokenKey(roomId), d.token);
+    lsSet(tokenKey(roomId), d.token);
     enterRoom(roomId, d.token);
   } catch (e) {
     toast('加入失败：' + e.message);
@@ -226,28 +240,23 @@ function enterRoom(roomId, token) {
   S.roomId = roomId;
   S.token = token;
   S.view = 'room';
+  S.room = null;
+  S.seat = null;
+  S.seq = 0;
+  S.turnDeadline = 0;
 
   $('lobby').classList.add('hidden');
   $('roomView').classList.remove('hidden');
 
-  // 初始化 Canvas
-  const canvas = $('boardCanvas');
-  const dpr = window.devicePixelRatio || 1;
-  const resize = () => {
-    const rect = canvas.getBoundingClientRect();
-    canvas.width = rect.width * dpr;
-    canvas.height = rect.height * dpr;
-    drawBoard();
-  };
-  resize();
-  window.addEventListener('resize', resize);
+  // 初始化 Canvas（resize 监听只注册一次）
+  bindResize();
+  syncCanvasSize();
+  drawBoard();
 
   // 尝试从 URL hash 读取房间 ID
   const hashId = location.hash.match(/^#r=([a-f0-9]{8})$/);
   if (!hashId) location.hash = '#r=' + roomId;
 
-  S.polling = false;
-  S.seq = 0;
   startPolling();
 }
 
@@ -257,55 +266,93 @@ function leaveRoom() {
   S.roomId = null;
   S.token = '';
   S.seat = null;
+  S.seq = 0;
+  S.turnDeadline = 0;
   $('roomView').classList.add('hidden');
   $('lobby').classList.remove('hidden');
   location.hash = '';
   stopPolling();
+  stopClock();
   loadLobby();
 }
 
 /* ---------- 长轮询同步 ---------- */
 
-async function startPolling() {
-  if (S.polling) return;
+let pollGen = 0;
+let pollAbort = null;
+
+function startPolling() {
+  // 每次进入棋室都开一个新的“代”，旧循环在任意 await 之后都会自行退出
+  stopPolling();
+  const gen = ++pollGen;
   S.polling = true;
-  // 先快速拿一次
-  await doSync(false);
-  while (S.polling && S.view === 'room') {
-    await doSync(true);
-  }
+  (async () => {
+    while (gen === pollGen && S.view === 'room') {
+      const t0 = Date.now();
+      const keepGoing = await doSync(gen);
+      if (!keepGoing) break;
+      // 服务端立刻返回时（例如刚有变更）不要空转刷接口
+      const elapsed = Date.now() - t0;
+      if (elapsed < 200) await sleep(200 - elapsed);
+    }
+    if (gen === pollGen) S.polling = false;
+  })();
 }
 
 function stopPolling() {
+  pollGen += 1;
   S.polling = false;
+  if (pollAbort) {
+    pollAbort.abort();
+    pollAbort = null;
+  }
 }
 
-async function doSync(long) {
-  if (!S.roomId || !S.token) return;
+/**
+ * 拉取一次状态。返回 true 表示继续轮询，false 表示应当结束循环
+ * （未就绪 / 已离开 / 棋室不存在 / 请求被中止）。
+ */
+async function doSync(gen) {
+  const roomId = S.roomId;
+  const tk = S.token;
+  // 还没拿到 token（join 还没返回）→ 干净退出，等 joinRoom 重新 startPolling
+  if (!roomId || !tk) return false;
+
+  const controller = new AbortController();
+  pollAbort = controller;
   try {
     const since = S.seq || 0;
-    const url = `/api/flychess/rooms/${S.roomId}/sync?token=${encodeURIComponent(S.token)}&since=${since}`;
-    const opts = long ? {} : { cache: 'no-store' };
+    const url = `api/flychess/rooms/${roomId}/sync?token=${encodeURIComponent(tk)}&since=${since}`;
+    const opts = { signal: controller.signal };
+    if (!since) opts.cache = 'no-store';
     const r = await fetch(url, opts);
+    // 响应回来时可能已经换了房间 / 离开了
+    if (gen !== pollGen || roomId !== S.roomId) return false;
     if (r.status === 404) {
       toast('棋室不存在或已过期');
       leaveRoom();
-      return;
+      return false;
     }
     const d = await r.json();
+    if (gen !== pollGen || roomId !== S.roomId) return false;
     if (!d.ok) {
       // 限流或其他错误，短暂等待后重试
       await sleep(1500);
-      return;
+      return gen === pollGen;
     }
     S.recvAt = Date.now();
     S.seq = d.state.seq;
     S.room = d.state;
     S.seat = d.state.myColor;
     renderRoom();
+    return true;
   } catch (e) {
+    if (gen !== pollGen || (e && e.name === 'AbortError')) return false;
     S.failures++;
     await sleep(2000);
+    return gen === pollGen;
+  } finally {
+    if (pollAbort === controller) pollAbort = null;
   }
 }
 
@@ -324,14 +371,10 @@ function renderRoom() {
   else statusChip.classList.add('over');
   statusChip.textContent = room.status === 'playing' ? '对局中' : room.status === 'waiting' ? `等待中 ${room.numPlayers}/4` : '已结束';
 
-  // 开始按钮：host 且 waiting 且 >= 2 人
-  const hostIsMe = S.token && room.players.r && S.token === getHostToken();
+  // 开始按钮：由服务端快照的 canStart 决定（只有主持人、等待中、>=2 人）
   const startBtn = $('startBtn');
-  if (hostIsMe && room.status === 'waiting' && room.numPlayers >= 2) {
-    startBtn.classList.remove('hidden');
-  } else {
-    startBtn.classList.add('hidden');
-  }
+  startBtn.classList.toggle('hidden', !room.canStart);
+  startBtn.disabled = !room.canStart;
 
   // 玩家座位
   renderSeats(room);
@@ -340,7 +383,6 @@ function renderRoom() {
   renderDice(room);
 
   // 按钮状态
-  const isMyTurn = room.status === 'playing' && room.turn === S.seat;
   $('resignBtn').disabled = !(SEATS.includes(S.seat) && room.status === 'playing');
 
   const rematchBtn = $('rematchBtn');
@@ -352,12 +394,11 @@ function renderRoom() {
 
   // 观战
   const specNames = room.spectators || [];
-  $('specCount').textContent = room.spectatorsCount || specNames.length;
+  $('specCount').textContent = room.spectatorsCount || 0;
   $('specList').textContent = specNames.length ? specNames.join('、') : '还没有人观战';
 
   // 我的身份
-  const roleText = S.seat === 'spec' ? '观战者' : SEATS[S.seat] || '未加入';
-  $('myRole').textContent = roleText;
+  $('myRole').textContent = SEAT_NAMES[S.seat] || (S.seat === 'spec' ? '观战者' : '未加入');
 
   // 删除按钮
   $('deleteBtn').style.display = room.canDelete ? '' : 'none';
@@ -371,32 +412,61 @@ function renderRoom() {
   // Canvas
   drawBoard();
 
-  // 结束 Banner
+  // 结束 Banner：只有 status === 'over' 时显示，重开后必须收起
+  const banner = $('banner');
   if (room.status === 'over') {
-    const banner = $('banner');
-    if (!banner.classList.contains('show-' + room.seq)) {
-      banner.classList.remove('hidden');
-      banner.classList.add('show-' + room.seq);
-      if (room.winner) {
-        banner.innerHTML = `<strong>🎉 ${SEAT_NAMES[room.winner]} 获胜！</strong><small>${endReasonText(room.endReason)}</small>`;
-      } else {
-        banner.innerHTML = `<strong>对局结束</strong><small>${endReasonText(room.endReason)}</small>`;
-      }
+    const key = `${room.seq}:${room.winner || ''}:${room.endReason || ''}`;
+    if (banner.dataset.key !== key) {
+      banner.dataset.key = key;
+      banner.innerHTML = room.winner
+        ? `<strong>🎉 ${SEAT_NAMES[room.winner]} 获胜！</strong><small>${endReasonText(room.endReason)}</small>`
+        : `<strong>对局结束</strong><small>${endReasonText(room.endReason)}</small>`;
     }
+    banner.classList.remove('hidden');
+  } else {
+    banner.classList.add('hidden');
+    banner.dataset.key = '';
   }
 
-  // 邀请链接 Toast
+  // 回合倒计时（用本地时间推算，避免时钟偏差）
+  if (room.status === 'playing' && typeof room.timeLeft === 'number') {
+    S.turnDeadline = Date.now() + room.timeLeft;
+    startClock();
+  } else {
+    S.turnDeadline = 0;
+    stopClock();
+  }
+  tickClock();
 }
 
-function getHostToken() {
-  // 从 localStorage 获取，或者我们已经知道 S.token 是 host 的 token
-  // 其实我们可以在 snapshot 里检查 canDelete 字段
-  return S.token;
+/* ---------- 回合倒计时 ---------- */
+
+function startClock() {
+  if (S.clockTimer) return;
+  S.clockTimer = setInterval(tickClock, 250);
+}
+
+function stopClock() {
+  if (S.clockTimer) { clearInterval(S.clockTimer); S.clockTimer = null; }
+}
+
+function tickClock() {
+  const el = $('turnClock');
+  if (!el) return;
+  if (!S.room || S.room.status !== 'playing' || !S.turnDeadline) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  const left = Math.max(0, Math.ceil((S.turnDeadline - Date.now()) / 1000));
+  el.classList.remove('hidden');
+  el.classList.toggle('urgent', left <= 10);
+  el.textContent = `本回合剩余 ${left} 秒`;
 }
 
 function renderSeats(room) {
   for (const s of SEATS) {
-    const seatEl = $('seat' + s.toUpperCase());
+    const seatEl = $('seat' + SEAT_DOM[s]);
     const p = room.players[s];
     seatEl.classList.remove('active');
 
@@ -441,7 +511,7 @@ function renderDice(room) {
   } else if (room.status === 'over') {
     hint.textContent = '游戏结束';
     pickHint.classList.add('hidden');
-  } else if (room.turn === S.seat) {
+  } else if (room.turn && room.turn === S.seat) {
     if (room.canRoll) {
       hint.textContent = '轮到你了，点击投骰子 🎲';
       pickHint.classList.add('hidden');
@@ -453,21 +523,21 @@ function renderDice(room) {
       pickHint.classList.add('hidden');
     }
   } else {
-    hint.textContent = `轮到 ${SEAT_NAMES[room.turn]}，等待中…`;
+    hint.textContent = room.turn ? `轮到 ${SEAT_NAMES[room.turn]}，等待中…` : '等待玩家入座…';
     pickHint.classList.add('hidden');
   }
 }
 
 function renderPlaneProgress(room) {
   for (const s of SEATS) {
-    const el = $('planes' + s.toUpperCase());
+    const el = $('planes' + SEAT_DOM[s]);
     const planes = room.planes ? room.planes[s] : null;
     if (!planes) {
-      el.innerHTML = Array(4).fill(`<span class="plane-dot ${s}-bg"></span>`).join('');
+      el.innerHTML = Array(NUM_PLANES).fill(`<span class="plane-dot ${s}-bg"></span>`).join('');
       continue;
     }
     el.innerHTML = planes.map((pos) => {
-      const done = pos >= 58 ? 'done' : '';
+      const done = pos >= FINISH_LINE ? 'done' : '';
       return `<span class="plane-dot ${s}-bg ${done}"></span>`;
     }).join('');
   }
@@ -499,19 +569,71 @@ function endReasonText(reason) {
  * ============================================================ */
 
 const TRACK_SIZE = 52;
-const FINISH_LINE = 58;
+const HOME_STRETCH = 6;
+const FINISH_LINE = TRACK_SIZE + HOME_STRETCH; // 58
+const NUM_PLANES = 4;
 
 // 起点在全局轨道位置
 const START_POSITIONS = { r: 0, b: 13, g: 26, y: 39 };
 
-// 跳跃格和连走格（全局轨道位置 0-51）
-const JUMP_SQUARES = new Set([5, 17, 29, 41]);
-const DOUBLE_ROLL_SQUARES = new Set([11, 23, 35, 47]);
+// 跳跃格 / 连走格：相对“自己起点”的位置（与服务端一致，四个座位对称）
+const JUMP_SQUARES = [5, 17, 29, 41];
+const DOUBLE_ROLL_SQUARES = [11, 23, 35, 47];
 
-let ctx = null, canvasSize = 0, lastSig = '';
+let ctx = null, canvasSize = 0;
+
+function globalAngle(globalPos) {
+  return (globalPos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
+}
+function startAngle(seat) {
+  return globalAngle(START_POSITIONS[seat]);
+}
+/** 相对位置 → 全局轨道位置（与服务端 toGlobalTrack 一致） */
+function toGlobalPos(seat, pos) {
+  if (pos < 0 || pos >= TRACK_SIZE) return -1;
+  return (START_POSITIONS[seat] + pos) % TRACK_SIZE;
+}
+
+/** 棋盘几何参数（CSS 像素），绘制与点击命中共用 */
+function boardGeometry(rect) {
+  const size = Math.min(rect.width, rect.height);
+  return {
+    size,
+    cx: size / 2,
+    cy: size / 2,
+    trackRadius: size * 0.40,
+    trackWidth: size * 0.065,
+    centerRadius: size * 0.12,
+  };
+}
+
+function syncCanvasSize() {
+  const canvas = $('boardCanvas');
+  if (!canvas) return;
+  const rect = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(rect.width * dpr);
+  const h = Math.round(rect.height * dpr);
+  if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+}
+
+let resizeBound = false;
+function bindResize() {
+  if (resizeBound) return;
+  resizeBound = true;
+  window.addEventListener('resize', () => {
+    syncCanvasSize();
+    drawBoard();
+  });
+}
 
 function drawBoard() {
   const canvas = $('boardCanvas');
+  if (!canvas) return;
+  syncCanvasSize();
   const rect = canvas.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   const w = rect.width * dpr;
@@ -524,34 +646,27 @@ function drawBoard() {
   ctx.clearRect(0, 0, canvasSize, canvasSize);
   ctx.scale(dpr, dpr);
 
-  // 棋盘参数（用 CSS 像素）
-  const cssSize = Math.min(rect.width, rect.height);
-  const cx = cssSize / 2;
-  const cy = cssSize / 2;
-  const trackRadius = cssSize * 0.40;  // 主轨道的半径
-  const trackWidth = cssSize * 0.065;  // 格子宽度
-  const finishRadius = cssSize * 0.22; // 终点跑道起点半径
-  const centerRadius = cssSize * 0.12; // 中心基地区半径
+  const g = boardGeometry(rect);
 
   // 背景
   ctx.fillStyle = '#1a2030';
-  roundRectPath(cssSize * 0.02, cssSize * 0.02, cssSize * 0.96, cssSize * 0.96, 20);
+  roundRectPath(g.size * 0.02, g.size * 0.02, g.size * 0.96, g.size * 0.96, 20);
   ctx.fill();
 
   // 绘制中心基地区
-  drawBaseArea(cx, cy, centerRadius);
+  drawBaseArea(g.cx, g.cy, g.centerRadius);
 
   // 绘制主轨道（52 格环形）
-  drawMainTrack(cx, cy, trackRadius, trackWidth);
+  drawMainTrack(g);
 
   // 绘制终点跑道（4 条，从主轨道指向中心）
-  drawFinishStretches(cx, cy, trackRadius, trackWidth, centerRadius);
+  drawFinishStretches(g);
 
   // 绘制特殊格子标记
-  drawSpecialMarks(cx, cy, trackRadius, trackWidth);
+  drawSpecialMarks(g);
 
   // 绘制飞机
-  drawPlanes(cx, cy, trackRadius, trackWidth, centerRadius);
+  drawPlanes(g);
 }
 
 function roundRectPath(x, y, w, h, r) {
@@ -585,7 +700,8 @@ function drawBaseArea(cx, cy, r) {
   }
 }
 
-function drawMainTrack(cx, cy, radius, width) {
+function drawMainTrack(g) {
+  const { cx, cy, trackRadius: radius, trackWidth: width } = g;
   // 先画外圈底色环
   ctx.beginPath();
   ctx.arc(cx, cy, radius + width / 2, 0, Math.PI * 2);
@@ -595,7 +711,7 @@ function drawMainTrack(cx, cy, radius, width) {
 
   // 52 个格子
   for (let i = 0; i < TRACK_SIZE; i++) {
-    const angle = (i / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2; // 从正上方开始
+    const angle = globalAngle(i); // 从正上方开始
     const x = cx + Math.cos(angle) * radius;
     const y = cy + Math.sin(angle) * radius;
     const size = width * 0.92;
@@ -635,48 +751,45 @@ function drawMainTrack(cx, cy, radius, width) {
   }
 }
 
-function drawSpecialMarks(cx, cy, radius, width) {
-  for (const pos of JUMP_SQUARES) {
-    drawSpecialIcon(cx, cy, radius, width, pos, '↗', '#ffd966');
-  }
-  for (const pos of DOUBLE_ROLL_SQUARES) {
-    drawSpecialIcon(cx, cy, radius, width, pos, '♦', '#7de9b9');
+function drawSpecialMarks(g) {
+  // 每个座位在自己的相对位置上都有一组跳跃格/连走格
+  for (const s of SEATS) {
+    for (const rel of JUMP_SQUARES) {
+      drawSpecialIcon(g, toGlobalPos(s, rel), '↗', '#ffd966');
+    }
+    for (const rel of DOUBLE_ROLL_SQUARES) {
+      drawSpecialIcon(g, toGlobalPos(s, rel), '♦', '#7de9b9');
+    }
   }
 }
 
-function drawSpecialIcon(cx, cy, radius, width, pos, icon, color) {
-  const angle = (pos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-  const x = cx + Math.cos(angle) * radius;
-  const y = cy + Math.sin(angle) * radius;
+function drawSpecialIcon(g, globalPos, icon, color) {
+  const angle = globalAngle(globalPos);
+  const x = g.cx + Math.cos(angle) * g.trackRadius;
+  const y = g.cy + Math.sin(angle) * g.trackRadius;
 
   ctx.save();
   ctx.translate(x, y);
   ctx.fillStyle = color;
-  ctx.font = `bold ${Math.round(width * 0.38)}px sans-serif`;
+  ctx.font = `bold ${Math.round(g.trackWidth * 0.38)}px sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(icon, 0, 0);
   ctx.restore();
 }
 
-function drawFinishStretches(cx, cy, trackRadius, trackWidth, centerRadius) {
+function drawFinishStretches(g) {
+  const { cx, cy, trackRadius, trackWidth, centerRadius } = g;
   // 4 条终点跑道
   for (const s of SEATS) {
-    const startPos = START_POSITIONS[s];
-    // 跑道方向：从起点延伸向中心
-    // 起点的角度
-    const angle = (startPos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-    const dirX = Math.cos(angle);
-    const dirY = Math.sin(angle);
+    // 跑道方向：从自己的起点延伸向中心
+    const angle = startAngle(s);
 
     const innerR = trackRadius - trackWidth / 2;
     const outerR = centerRadius;
 
-    // 画一个梯形区域作为跑道
     ctx.save();
-    ctx.beginPath();
-    // 外弧起点... 简化处理：画 6 个小矩形
-    const steps = 6;
+    const steps = HOME_STRETCH;
     for (let i = 0; i < steps; i++) {
       const r1 = innerR - (innerR - outerR) * (i / steps);
       const r2 = innerR - (innerR - outerR) * ((i + 1) / steps);
@@ -717,147 +830,94 @@ function globalPosToSeat(pos) {
   return 'y';
 }
 
-// 飞机位置 → 画布坐标
-function planeToXY(seat, pos, planeIdx, totalInPos) {
-  const cx = canvasSize / (window.devicePixelRatio || 1) / 2; // wait... 不对
-  // 实际上 drawBoard 已经在 CSS 像素上工作了
-  // 让我们重新设计：用 CSS 像素的 cx, cy
-  // 这里直接重新计算
-
-  const canvas = $('boardCanvas');
-  const rect = canvas.getBoundingClientRect();
-  const cssSize = Math.min(rect.width, rect.height);
-  const cxCSS = cssSize / 2;
-  const cyCSS = cssSize / 2;
-  const trackRadius = cssSize * 0.40;
-  const trackWidth = cssSize * 0.065;
-  const centerRadius = cssSize * 0.12;
-
+/**
+ * 一架飞机在画布上的坐标（唯一的映射实现，绘制与点击命中共用）。
+ * pos 语义与服务端一致：-1=基地, -2=已移除, 0-51=主轨道(相对自己起点),
+ * 52-57=终点跑道, 58=终点。
+ * slotIndex/slotCount 用于同一格上多架飞机的错位。
+ */
+function planeXY(g, seat, pos, planeIdx, slotIndex, slotCount) {
+  // 基地：每个座位在中心扇形里有 4 个固定机位（按飞机编号，保证命中稳定）
   if (pos < 0) {
-    // 基地：在中心区域按座位扇形布置
-    // 每个座位在中心区域有 4 架飞机
     const seatIdx = SEATS.indexOf(seat);
     const baseAngle = -Math.PI / 2 + seatIdx * Math.PI / 2;
-    const baseRadius = centerRadius * 0.5;
-    const spread = Math.PI / 4; // 每个座位在中心占 45°
-    const angle = baseAngle - spread / 2 + (planeIdx / (NUM_PLANES)) * spread;
-    return {
-      x: cxCSS + Math.cos(angle) * baseRadius,
-      y: cyCSS + Math.sin(angle) * baseRadius,
-      onTrack: false,
-    };
+    const spread = Math.PI / 4;
+    const angle = baseAngle - spread / 2 + ((planeIdx + 0.5) / NUM_PLANES) * spread;
+    const r = g.centerRadius * 0.55;
+    return { x: g.cx + Math.cos(angle) * r, y: g.cy + Math.sin(angle) * r, onTrack: false };
   }
 
+  // 已到达终点：全部叠在中心
   if (pos >= FINISH_LINE) {
-    // 已到达：中心显示
-    return { x: cxCSS, y: cyCSS, onTrack: false };
+    return { x: g.cx, y: g.cy, onTrack: false };
   }
 
-  if (pos >= 52) {
-    // 在终点跑道中
-    const startPos = START_POSITIONS[seat];
-    const angle = (startPos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-    const dirX = Math.cos(angle);
-    const dirY = Math.sin(angle);
-    const stepsInFinish = pos - 52; // 0-5
-    const innerR = trackRadius - trackWidth / 2;
-    const outerR = centerRadius;
-    const totalSteps = 6;
-    const r = innerR - (innerR - outerR) * ((stepsInFinish + 0.5) / totalSteps);
-    return { x: cxCSS + dirX * r, y: cyCSS + dirY * r, onTrack: true };
+  let angle;
+  let r;
+  if (pos >= TRACK_SIZE) {
+    // 终点跑道：从自己起点方向指向中心
+    angle = startAngle(seat);
+    const innerR = g.trackRadius - g.trackWidth / 2;
+    r = innerR - (innerR - g.centerRadius) * ((pos - TRACK_SIZE + 0.5) / HOME_STRETCH);
+  } else {
+    // 主轨道：相对位置 → 全局轨道位置
+    angle = globalAngle(toGlobalPos(seat, pos));
+    r = g.trackRadius;
   }
 
-  // 主轨道：位置就是全局轨道位置 pos
-  const angle = (pos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-  return {
-    x: cxCSS + Math.cos(angle) * trackRadius,
-    y: cyCSS + Math.sin(angle) * trackRadius,
-    onTrack: true,
-    angle,
-  };
+  let x = g.cx + Math.cos(angle) * r;
+  let y = g.cy + Math.sin(angle) * r;
+  if (slotCount > 1) {
+    const offset = g.trackWidth * 0.28 * (slotIndex - (slotCount - 1) / 2);
+    x += -Math.sin(angle) * offset;
+    y += Math.cos(angle) * offset;
+  }
+  return { x, y, onTrack: true };
 }
 
-const NUM_PLANES = 4;
-
-function drawPlanes(cx, cy, trackRadius, trackWidth, centerRadius) {
-  if (!S.room) return;
-  const room = S.room;
-
-  // 飞机按 (seat, pos) 分组，同一组的多架飞机需要错开
-  const groups = new Map(); // key: "seat_pos" → [{seat, idx, pos}]
+/** 计算当前所有飞机的画布坐标（绘制与命中都基于它） */
+function computePlaneLayout(room, g) {
+  const groups = new Map();
   for (const s of SEATS) {
     const planes = room.planes ? room.planes[s] : null;
     if (!planes) continue;
     for (let i = 0; i < NUM_PLANES; i++) {
-      const p = planes[i];
-      const key = `${s}_${p}`;
+      const pos = planes[i];
+      if (pos < -1) continue; // 已移除（认输/退出）的飞机不画
+      const key = pos < 0 || pos >= FINISH_LINE
+        ? `${s}_${pos}`
+        : pos >= TRACK_SIZE
+          ? `${s}_lane_${pos}`
+          : `${s}_track_${toGlobalPos(s, pos)}`;
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push({ seat: s, idx: i, pos: p });
+      groups.get(key).push({ seat: s, idx: i, pos });
     }
   }
 
-  // 绘制飞机
-  for (const [key, list] of groups) {
-    const count = list.length;
-    list.forEach((item, i) => {
-      const seat = item.seat;
-      const pos = item.pos;
-      // planeToXY 函数需要 CSS 像素的 cx,cy
-      // 但我们已经把 ctx 缩放过了
-      let px, py;
-      if (pos < 0) {
-        // 基地
-        const seatIdx = SEATS.indexOf(seat);
-        const baseAngle = -Math.PI / 2 + seatIdx * Math.PI / 2;
-        const baseRadius = centerRadius * 0.55;
-        const spread = Math.PI / 4;
-        const angle = baseAngle - spread / 2 + ((i + 0.5) / NUM_PLANES) * spread;
-        px = cx + Math.cos(angle) * baseRadius;
-        py = cy + Math.sin(angle) * baseRadius;
-      } else if (pos >= FINISH_LINE) {
-        px = cx;
-        py = cy;
-      } else if (pos >= TRACK_SIZE) {
-        const startPos = START_POSITIONS[seat];
-        const angle = (startPos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-        const dirX = Math.cos(angle);
-        const dirY = Math.sin(angle);
-        const innerR = trackRadius - trackWidth / 2;
-        const r = innerR - (innerR - centerRadius) * ((pos - TRACK_SIZE + 0.5) / 6);
-        px = cx + dirX * r;
-        py = cy + dirY * r;
-      } else {
-        // 主轨道
-        const gAngle = (pos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-        const baseX = cx + Math.cos(gAngle) * trackRadius;
-        const baseY = cy + Math.sin(gAngle) * trackRadius;
-        // 同位置多架飞机，沿线方向错开
-        if (count > 1) {
-          const perpX = -Math.sin(gAngle);
-          const perpY = Math.cos(gAngle);
-          const offset = trackWidth * 0.28 * (i - (count - 1) / 2);
-          px = baseX + perpX * offset;
-          py = baseY + perpY * offset;
-        } else {
-          px = baseX;
-          py = baseY;
-        }
-      }
-
-      // 高亮可移动的飞机
-      const isMovable = room.canMove && room.movablePlanes && room.movablePlanes.includes(item.idx) && seat === S.seat;
-      const isMe = seat === S.seat;
-
-      drawPlane(px, py, seat, isMovable, isMe);
+  const out = [];
+  for (const list of groups.values()) {
+    list.forEach((item, slotIndex) => {
+      const pt = planeXY(g, item.seat, item.pos, item.idx, slotIndex, list.length);
+      out.push({ seat: item.seat, idx: item.idx, pos: item.pos, x: pt.x, y: pt.y });
     });
+  }
+  return out;
+}
+
+function drawPlanes(g) {
+  if (!S.room) return;
+  const room = S.room;
+  const movable = room.movablePlanes || [];
+
+  for (const p of computePlaneLayout(room, g)) {
+    const isMovable = room.canMove && p.seat === S.seat && movable.includes(p.idx);
+    drawPlane(p.x, p.y, p.seat, isMovable, g);
   }
 }
 
-function drawPlane(x, y, seat, movable, isMe) {
+function drawPlane(x, y, seat, movable, g) {
   const col = SEAT_COLORS[seat];
-  const size = canvasSize > 0 ? 14 : 14; // 用 CSS 像素
-  const cssSize = Math.min($('boardCanvas').getBoundingClientRect().width, $('boardCanvas').getBoundingClientRect().height);
-  const s = cssSize * 0.028;
+  const s = g.size * 0.028;
 
   ctx.save();
   ctx.translate(x, y);
@@ -900,68 +960,32 @@ function drawPlane(x, y, seat, movable, isMe) {
 
 /* ---------- Canvas 点击交互 ---------- */
 
-$('boardCanvas').addEventListener('click', async (e) => {
-  if (!S.room || !S.room.canMove) return;
-  const canvas = e.target;
+async function onBoardClick(e) {
+  const room = S.room;
+  if (!room || !room.canMove) return;
+  const movable = room.movablePlanes || [];
+  if (!movable.length) return;
+
+  const canvas = e.currentTarget;
   const rect = canvas.getBoundingClientRect();
   const clickX = e.clientX - rect.left;
   const clickY = e.clientY - rect.top;
+  const g = boardGeometry(rect);
 
-  // 找到被点击的飞机
-  const room = S.room;
-  const planes = room.planes ? room.planes[S.seat] : null;
-  if (!planes) return;
-
-  const cssSize = Math.min(rect.width, rect.height);
-  const cx = cssSize / 2;
-  const cy = cssSize / 2;
-  const trackRadius = cssSize * 0.40;
-  const trackWidth = cssSize * 0.065;
-  const centerRadius = cssSize * 0.12;
-
-  const movablePlanes = room.movablePlanes || [];
+  // 与绘制完全相同的映射
   let bestIdx = -1;
-  let bestDist = cssSize * 0.06; // 点击容差
-
-  for (const idx of movablePlanes) {
-    const pos = planes[idx];
-    let px, py;
-    if (pos < 0) {
-      const seatIdx = SEATS.indexOf(S.seat);
-      const baseAngle = -Math.PI / 2 + seatIdx * Math.PI / 2;
-      const baseRadius = centerRadius * 0.55;
-      const spread = Math.PI / 4;
-      const angle = baseAngle - spread / 2 + ((idx + 0.5) / NUM_PLANES) * spread;
-      px = cx + Math.cos(angle) * baseRadius;
-      py = cy + Math.sin(angle) * baseRadius;
-    } else if (pos >= FINISH_LINE) {
-      px = cx;
-      py = cy;
-    } else if (pos >= TRACK_SIZE) {
-      const startPos = START_POSITIONS[S.seat];
-      const angle = (startPos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-      const dirX = Math.cos(angle);
-      const dirY = Math.sin(angle);
-      const innerR = trackRadius - trackWidth / 2;
-      const r = innerR - (innerR - centerRadius) * ((pos - TRACK_SIZE + 0.5) / 6);
-      px = cx + dirX * r;
-      py = cy + dirY * r;
-    } else {
-      const gAngle = (pos / TRACK_SIZE) * Math.PI * 2 - Math.PI / 2;
-      px = cx + Math.cos(gAngle) * trackRadius;
-      py = cy + Math.sin(gAngle) * trackRadius;
-    }
-    const d = Math.hypot(clickX - px, clickY - py);
+  let bestDist = g.size * 0.06; // 点击容差
+  for (const p of computePlaneLayout(room, g)) {
+    if (p.seat !== S.seat || !movable.includes(p.idx)) continue;
+    const d = Math.hypot(clickX - p.x, clickY - p.y);
     if (d < bestDist) {
       bestDist = d;
-      bestIdx = idx;
+      bestIdx = p.idx;
     }
   }
 
-  if (bestIdx >= 0) {
-    await doMove(bestIdx);
-  }
-});
+  if (bestIdx >= 0) await doMove(bestIdx);
+}
 
 /* ============================================================
  * 游戏操作 API 调用
@@ -971,7 +995,7 @@ async function doRoll() {
   if (!S.roomId || !S.token) return;
   try {
     $('diceDisplay').classList.add('rolling');
-    const r = await fetch(`/api/flychess/rooms/${S.roomId}/roll`, {
+    const r = await fetch(`api/flychess/rooms/${S.roomId}/roll`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token }),
@@ -994,7 +1018,7 @@ async function doRoll() {
 async function doMove(planeIndex) {
   if (!S.roomId || !S.token) return;
   try {
-    const r = await fetch(`/api/flychess/rooms/${S.roomId}/move`, {
+    const r = await fetch(`api/flychess/rooms/${S.roomId}/move`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token, planeIndex }),
@@ -1015,7 +1039,7 @@ async function doMove(planeIndex) {
 async function doStart() {
   if (!S.roomId || !S.token) return;
   try {
-    const r = await fetch(`/api/flychess/rooms/${S.roomId}/start`, {
+    const r = await fetch(`api/flychess/rooms/${S.roomId}/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token }),
@@ -1036,7 +1060,7 @@ async function doStart() {
 async function doResign() {
   if (!await confirmDialog('认输退出', '退出后你的座位将空出，其他玩家可以继续游戏。确定吗？', '认输退出')) return;
   try {
-    const r = await fetch(`/api/flychess/rooms/${S.roomId}/resign`, {
+    const r = await fetch(`api/flychess/rooms/${S.roomId}/resign`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token }),
@@ -1051,7 +1075,7 @@ async function doResign() {
 
 async function doRematch() {
   try {
-    const r = await fetch(`/api/flychess/rooms/${S.roomId}/rematch`, {
+    const r = await fetch(`api/flychess/rooms/${S.roomId}/rematch`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token }),
@@ -1059,7 +1083,8 @@ async function doRematch() {
     const d = await r.json();
     if (!d.ok) { toast(d.error); return; }
     S.room = d.state;
-    S.seq = d.state.myColor;
+    S.seq = d.state.seq;
+    S.seat = d.state.myColor;
     renderRoom();
   } catch (e) { toast('网络错误'); }
 }
@@ -1067,21 +1092,21 @@ async function doRematch() {
 async function doDelete() {
   if (!await confirmDialog('解散棋室', '确定解散棋室？所有玩家都将被移出。', '解散棋室')) return;
   try {
-    const r = await fetch(`/api/flychess/rooms/${S.roomId}/delete`, {
+    const r = await fetch(`api/flychess/rooms/${S.roomId}/delete`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token }),
     });
     const d = await r.json();
     if (!d.ok) { toast(d.error); return; }
-    localStorage.removeItem(tokenKey(S.roomId));
+    lsRemove(tokenKey(S.roomId));
     leaveRoom();
   } catch (e) { toast('网络错误'); }
 }
 
 async function doChat(text) {
   try {
-    await fetch(`/api/flychess/rooms/${S.roomId}/chat`, {
+    await fetch(`api/flychess/rooms/${S.roomId}/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: S.token, text }),
@@ -1108,14 +1133,10 @@ function init() {
   const hashId = location.hash.match(/^#r=([a-f0-9]{8})$/);
   if (hashId) {
     const roomId = hashId[1];
-    const token = localStorage.getItem(tokenKey(roomId));
-    enterRoom(roomId, token || '');
-    // 但如果没有 token，需要 join
-    setTimeout(async () => {
-      if (!token) {
-        await joinRoom(roomId);
-      }
-    }, 100);
+    const token = lsGet(tokenKey(roomId)) || '';
+    enterRoom(roomId, token);
+    // 没有 token 时先 join，joinRoom 会重新 startPolling
+    if (!token) joinRoom(roomId);
   } else {
     loadLobby();
     setInterval(loadLobby, 5000);
@@ -1132,6 +1153,7 @@ function init() {
   $('rematchBtn').addEventListener('click', doRematch);
   $('deleteBtn').addEventListener('click', doDelete);
   $('inviteBtn').addEventListener('click', inviteLink);
+  $('boardCanvas').addEventListener('click', onBoardClick);
 
   // 聊天
   $('chatForm').addEventListener('submit', (e) => {
@@ -1140,13 +1162,6 @@ function init() {
     const v = input.value.trim();
     if (v) { doChat(v); input.value = ''; }
   });
-
-  // Canvas 初始化时隐藏 banner 的旧状态类
-  setTimeout(() => {
-    const banner = $('banner');
-    banner.classList.remove('hidden');
-    banner.classList.add('hidden');
-  }, 0);
 }
 
 document.addEventListener('DOMContentLoaded', init);

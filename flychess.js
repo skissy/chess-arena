@@ -22,6 +22,7 @@ const TRACK_SIZE = 52;                         // 主轨道 52 格
 const HOME_STRETCH = 6;                        // 终点跑道 6 格
 const FINISH = TRACK_SIZE + HOME_STRETCH;      // 到达 58 = 获胜
 const ROLL_LIMIT_MS = 60 * 1000;               // 每回合 60 秒时限
+const OFFLINE_TAKEOVER_MS = 60 * 1000;         // 座位持有人离线超过 60 秒可被接替
 const LONGPOLL_MS = 8000;
 const PRESENCE_MS = 25 * 1000;
 const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
@@ -29,7 +30,7 @@ const MAX_ROOMS = 300;
 const MAX_CHAT = 60;
 const MAX_SPECTATORS = 50;
 
-// 跳跃格和连走格（主轨道 0-51）
+// 跳跃格和连走格：以“自己起点”为 0 的相对位置（主轨道 0-51 内），四个座位完全对称。
 // 跳跃格：走到该格可以额外再往前走 4 格
 const JUMP_SQUARES = new Set([5, 17, 29, 41]);
 // 连走格：走到该格可以再投一次骰子
@@ -111,6 +112,7 @@ function createRoom(name, hostName) {
     },
     spectators: new Map(),
     chat: [],
+    chatSeq: 0,
     chatRate: new Map(),
     seq: 1,
     hostToken: null,
@@ -145,11 +147,39 @@ function isOnline(member) {
 }
 
 function roleOf(room, viewerToken) {
+  if (!viewerToken) return null;
   for (const s of SEATS) {
-    if (room.players[s] && room.players[s].token === viewerToken) return s;
+    const p = room.players[s];
+    // AI 座位没有 token，任何人都不能冒充它行动
+    if (p && !p.isAI && p.token === viewerToken) return s;
   }
   if (room.spectators.has(viewerToken)) return 'spec';
   return null;
+}
+
+/** 座位是否可以被新玩家占用：空座，或持有人已离线超时（AI 座位永不可占） */
+function seatFree(room, seat) {
+  const p = room.players[seat];
+  if (!p) return true;
+  if (p.isAI) return false;
+  return Date.now() - p.lastSeen > OFFLINE_TAKEOVER_MS;
+}
+
+/** 把主持人身份交给 fromSeat 之后的下一个在席玩家；没有在席玩家时置空 */
+function transferHost(room, fromSeat) {
+  const start = SEATS.indexOf(fromSeat);
+  for (let k = 1; k <= SEATS.length; k++) {
+    const s = SEATS[(start + k) % SEATS.length];
+    const p = room.players[s];
+    if (p && p.token) { room.hostToken = p.token; return; }
+  }
+  room.hostToken = null;
+}
+
+function onlineSpectators(room) {
+  const names = [];
+  for (const s of room.spectators.values()) if (isOnline(s)) names.push(s.name);
+  return names;
 }
 
 function timeLeft(room) {
@@ -158,7 +188,8 @@ function timeLeft(room) {
 }
 
 function pushChat(room, role, name, text) {
-  room.chat.push({ id: room.seq, role, name, text, at: Date.now() });
+  room.chatSeq = (room.chatSeq || 0) + 1;
+  room.chat.push({ id: room.chatSeq, role, name, text, at: Date.now() });
   if (room.chat.length > MAX_CHAT) room.chat.splice(0, room.chat.length - MAX_CHAT);
 }
 
@@ -188,133 +219,85 @@ function startOffset(seat) {
 }
 
 /**
- * 计算一架飞机移动后的新位置。
- * 返回 { newPos, ateEnemy } 或 null（无法移动）。
- * pos: -1=基地, 0-51=主轨道, 52-57=终点跑道, 58=终点
+ * 将某玩家的相对轨道位置转为全局主轨道位置（0-51），用于比较格子。
+ * pos 为相对自己起点的步数：0=自己的起点格，51=主轨道最后一格。
  */
-function computeMove(room, seat, planeIndex, dice) {
+function toGlobalTrack(seat, pos) {
+  if (pos < 0 || pos >= TRACK_SIZE) return -1;
+  return (startOffset(seat) + pos) % TRACK_SIZE;
+}
+
+/**
+ * 计算一架飞机移动后的结果（纯函数，不修改棋盘）。
+ * pos: -1=基地, -2=已移除（认输/退出）, 0-51=主轨道（相对自己起点的步数）,
+ *      52-57=终点跑道, 58=终点。
+ * 返回 { newPos, tookOff, jumped, captures:[{seat,index}] } 或 null（无法移动）。
+ */
+function planMove(room, seat, planeIndex, dice) {
   const pos = room.planes[seat][planeIndex];
 
-  // 起飞：必须投 6
-  if (pos === -1) {
-    if (dice !== 6) return null;
-    // 检查起点格是否有自己的飞机（可以叠），但不能在终点跑道
-    return { newPos: 0 + seatFinishBase(seat), ateEnemy: 0, tookOff: true, jumped: 0 };
+  // 不在棋盘上：只有真正在基地 (-1) 的飞机投 6 才能起飞；已移除 (-2) 的永远不能动
+  if (pos < 0) {
+    if (pos !== -1 || dice !== 6) return null;
+    return { newPos: 0, tookOff: true, jumped: 0, captures: [] };
   }
 
   // 已经到达终点
   if (pos >= FINISH) return null;
 
   let newPos = pos + dice;
-
-  // 检查是否越过终点
   if (newPos > FINISH) return null;
 
-  // 到达终点
-  if (newPos === FINISH) {
-    return { newPos: FINISH, ateEnemy: 0, tookOff: false, jumped: 0 };
-  }
-
-  // 检查跳跃格
+  // 跳跃格（相对位置，四个座位对称）
   let jumped = 0;
-  let checkPos = newPos;
-  if (checkPos >= 0 && checkPos < TRACK_SIZE) {
-    // 跳回全局轨道位置判断
-    const globalPos = toGlobalTrack(seat, checkPos);
-    if (JUMP_SQUARES.has(globalPos)) {
-      newPos += 4;
-      jumped = 4;
-      if (newPos > FINISH) return null;
-      if (newPos === FINISH) {
-        return { newPos: FINISH, ateEnemy: 0, tookOff: false, jumped };
-      }
-    }
+  if (newPos < TRACK_SIZE && JUMP_SQUARES.has(newPos)) {
+    newPos += 4;
+    jumped = 4;
+    if (newPos > FINISH) return null;
   }
 
-  // 检查是否吃子
-  let ateEnemy = 0;
-  if (newPos < TRACK_SIZE || newPos === FINISH) {
-    // 主轨道上的吃子
+  // 吃子：比较全局轨道位置
+  const captures = [];
+  if (newPos < TRACK_SIZE) {
     const globalTarget = toGlobalTrack(seat, newPos);
     for (const s of SEATS) {
-      if (s === seat || !room.players[s]) continue;
+      if (s === seat) continue;
       for (let i = 0; i < NUM_PLANES; i++) {
         const epos = room.planes[s][i];
         if (epos < 0 || epos >= TRACK_SIZE) continue;
-        const eGlobal = toGlobalTrack(s, epos);
-        if (eGlobal === globalTarget) {
-          // 吃掉这架
-          room.planes[s][i] = -1;
-          ateEnemy++;
-        }
+        if (toGlobalTrack(s, epos) === globalTarget) captures.push({ seat: s, index: i });
       }
     }
   }
 
-  return { newPos, ateEnemy, tookOff: false, jumped };
+  return { newPos, tookOff: false, jumped, captures };
 }
 
-/**
- * 将某玩家的轨道位置转为全局主轨道位置（0-51），用于比较格子。
- * pos 可以是起点（0）到 TRACK_SIZE-1（51），或者终点跑道。
- */
-function toGlobalTrack(seat, pos) {
-  if (pos < 0 || pos >= TRACK_SIZE) return -1;
-  const offset = startOffset(seat);
-  return (offset + pos) % TRACK_SIZE;
-}
-
-function seatFinishBase(seat) {
-  // 起飞后进入自己的起点（对应主轨道的 startOffset）
-  return startOffset(seat);
-}
-
-/**
- * 获取一架飞机在画布上的"逻辑位置"：
- * 基地 (-1)、主轨道 (0-51)、终点跑道 (52-57)、终点 (58+)
- * 注意：computeMove 里用的 pos 是"相对位置"，从 0 开始累计。
- * 我们简化：直接用累计位置表示。
- */
-
-/**
- * 简化的移动模型：
- * pos 就是累计步数（从基地 -1 开始），投骰子 6 起飞后 pos = 0。
- * 主轨道 0-51（共 52 步），终点跑道 52-57（6 步），58 = 终点。
- * 吃子/跳跃等用全局轨道位置（0-51）判断。
- */
-
-/** 检查骰子投出后，有哪些飞机可以移动 */
+/** 检查骰子投出后，有哪些飞机可以移动（与 planMove 完全一致） */
 function movablePlanes(room, seat, dice) {
   const out = [];
   for (let i = 0; i < NUM_PLANES; i++) {
-    const pos = room.planes[seat][i];
-    // 起飞
-    if (pos === -1 && dice === 6) {
-      out.push(i);
-      continue;
-    }
-    // 已在终点跑道或已完成
-    if (pos >= FINISH) continue;
-    // 正常移动（但可能被超出终点挡掉）
-    if (pos + dice <= FINISH) {
-      out.push(i);
-    }
+    if (planMove(room, seat, i, dice)) out.push(i);
   }
   return out;
 }
 
 function allAtFinish(room, seat) {
   for (let i = 0; i < NUM_PLANES; i++) {
+    // 基地 (-1) 与已移除 (-2) 都算未完成
     if (room.planes[seat][i] < FINISH) return false;
   }
   return true;
 }
 
+/** 按座位顺序（红→蓝→绿→黄）找到 current 之后的下一个在席座位 */
 function nextSeatedSeat(room, current) {
-  const seated = seatedPlayers(room);
-  const idx = seated.indexOf(current);
-  if (idx < 0) return seated[0] || null;
-  return seated[(idx + 1) % seated.length];
+  const start = SEATS.indexOf(current);
+  for (let k = 1; k <= SEATS.length; k++) {
+    const s = SEATS[(start + k) % SEATS.length];
+    if (room.players[s]) return s;
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -341,6 +324,7 @@ function rollDice(room, token) {
       pushChat(room, 'sys', '系统', `${SEAT_NAMES[seat]} 连续 3 个 6！所有飞机回基地！`);
       room.consecutiveSixes = 0;
       advanceTurn(room, seat, false);
+      bump(room);
       return null;
     }
   } else {
@@ -372,18 +356,18 @@ function applyMove(room, token, planeIndex) {
   const movables = movablePlanes(room, seat, dice);
   if (!movables.includes(planeIndex)) return '这架飞机现在不能动';
 
-  const result = computeMove(room, seat, planeIndex, dice);
+  const result = planMove(room, seat, planeIndex, dice);
   if (!result) return '这架飞机无法移动';
 
-  // 检查是否跳跃导致超出终点（computeMove 已处理）
-  // 执行移动
+  // 执行移动 + 吃子
   room.planes[seat][planeIndex] = result.newPos;
+  for (const c of result.captures) room.planes[c.seat][c.index] = -1;
 
   // 日志 + 聊天
   let msg = `${SEAT_NAMES[seat]} 移动飞机 #${planeIndex + 1}`;
   if (result.tookOff) msg += '（起飞）';
   if (result.jumped > 0) msg += `（跳跃 +${result.jumped}）`;
-  if (result.ateEnemy > 0) msg += `，吃掉 ${result.ateEnemy} 架！`;
+  if (result.captures.length > 0) msg += `，吃掉 ${result.captures.length} 架！`;
   pushChat(room, seat, SEAT_NAMES[seat], msg);
 
   // 胜利判定
@@ -391,21 +375,21 @@ function applyMove(room, token, planeIndex) {
     room.status = 'over';
     room.winner = seat;
     room.endReason = 'all-finished';
+    room.consecutiveSixes = 0;
     pushChat(room, 'sys', '系统', `🎉 ${SEAT_NAMES[seat]} 率先到达终点，获得胜利！`);
     bump(room);
     return null;
   }
 
-  // 特殊格子效果：连走
-  const globalPos = toGlobalTrack(seat, result.newPos);
+  // 特殊格子效果：连走（相对位置，四个座位对称）
   let extraRoll = false;
-  if (DOUBLE_ROLL_SQUARES.has(globalPos)) {
+  if (result.newPos < TRACK_SIZE && DOUBLE_ROLL_SQUARES.has(result.newPos)) {
     pushChat(room, 'sys', '系统', `${SEAT_NAMES[seat]} 到达连走格，可以再投一次骰子！`);
     extraRoll = true;
   }
 
   // 投出 6 也可以再投
-  if (room.diceValue === 6) extraRoll = true;
+  if (dice === 6) extraRoll = true;
 
   advanceTurn(room, seat, extraRoll);
   bump(room);
@@ -416,7 +400,10 @@ function advanceTurn(room, seat, extraRoll) {
   room.diceRolled = false;
   room.diceValue = null;
   if (!extraRoll) {
-    room.turn = nextSeatedSeat(room, seat);
+    const next = nextSeatedSeat(room, seat);
+    room.turn = next;
+    // 连续 6 的计数只属于当前座位，换人（或无人可轮）时必须清零
+    if (next !== seat) room.consecutiveSixes = 0;
   }
   room.turnStartedAt = Date.now();
 }
@@ -448,9 +435,8 @@ function snapshot(room, viewerToken) {
     planesInfo[s] = room.players[s] ? room.planes[s].slice() : null;
   }
 
-  // 观战者列表
-  const specNames = [];
-  for (const s of room.spectators.values()) if (isOnline(s)) specNames.push(s.name);
+  // 观战者列表（只统计在线的，与大厅保持一致）
+  const specNames = onlineSpectators(room);
 
   // 计算 canRoll / canMove / movablePlanes
   let canRoll = false;
@@ -464,6 +450,8 @@ function snapshot(room, viewerToken) {
       movablePlanesList = movablePlanes(room, mySeat, room.diceValue);
     }
   }
+
+  const isHost = !!viewerToken && viewerToken === room.hostToken;
 
   return {
     seq: room.seq,
@@ -489,8 +477,9 @@ function snapshot(room, viewerToken) {
     limit: ROLL_LIMIT_MS,
     chat: room.chat.slice(-40),
     myColor: mySeat,
-    canDelete: !!viewerToken && viewerToken === room.hostToken
-      && (room.status !== 'playing' || room.mode === 'ai'),
+    isHost,
+    canStart: isHost && room.status === 'waiting' && numPlayers(room) >= 2,
+    canDelete: isHost && room.status !== 'playing',
     serverNow: Date.now(),
   };
 }
@@ -510,7 +499,7 @@ function publicRoomList() {
       status: room.status,
       players: seated.map((s) => ({ seat: s, name: room.players[s].name, online: isOnline(room.players[s]) })),
       numPlayers: seated.length,
-      spectators: room.spectators.size,
+      spectators: onlineSpectators(room).length,
       lastActive: room.lastActive,
     });
   }
@@ -572,80 +561,48 @@ async function handleFlyChessApi(req, res, pathname, query) {
   if (sub === 'join' && req.method === 'POST') {
     if (!joinRate.consume(clientIp(req))) return json(res, 429, { ok: false, error: '加入棋室过于频繁，请稍后再试' });
     const viewer = typeof body.token === 'string' ? body.token : '';
-    let name = cleanName(body.name, '匿名棋友');
+    const name = cleanName(body.name, '匿名棋友');
     const seat = body.seat;
 
     // 老成员回归
     const existing = viewer ? roleOf(room, viewer) : null;
     if (SEATS.includes(existing)) {
-      const prev = room.players[existing].name;
-      if (prev !== name) { releaseName(prev); name = uniqueName(name); }
-      room.players[existing].name = name;
-      room.players[existing].lastSeen = Date.now();
+      const p = room.players[existing];
+      if (p.name !== name) { releaseName(p.name); p.name = uniqueName(name); }
+      p.lastSeen = Date.now();
       bump(room);
       return json(res, 200, { ok: true, token: viewer, seat: existing, state: snapshot(room, viewer) });
     }
 
-    const finalName = uniqueName(name);
+    const wantsSeat = SEATS.includes(seat) || seat === 'auto';
 
-    // 如果已有座位偏好
-    let wantSeat = null;
-    if (SEATS.includes(seat)) wantSeat = seat;
-    else if (seat === 'auto') {
-      // 分配第一个空座
-      for (const s of SEATS) {
-        if (!room.players[s] || Date.now() - room.players[s].lastSeen > 60000) {
-          wantSeat = s;
-          break;
-        }
-      }
-    }
-
-    const newToken = viewer || token();
-    if (existing === 'spec') {
-      // 从观战转玩家
-      if (!wantSeat) wantSeat = findEmptySeat(room);
-      if (!wantSeat) {
-        // 观战已满？实际上观战可以一直观战
-        releaseName(finalName);
-        const prevSpec = room.spectators.get(viewer);
-        const prevName = prevSpec ? prevSpec.name : '匿名';
-        if (room.spectators.size >= MAX_SPECTATORS) {
-          releaseName(finalName);
-          return json(res, 503, { ok: false, error: '观战人数已满' });
-        }
-        if (prevSpec) { prevSpec.lastSeen = Date.now(); prevSpec.name = finalName; }
-        bump(room);
-        return json(res, 200, { ok: true, token: viewer, role: 'spec', state: snapshot(room, viewer) });
-      }
-      releaseName(finalName);
-      const prev = room.spectators.get(viewer);
-      const prevName = prev ? prev.name : name;
-      room.spectators.delete(viewer);
-      room.players[wantSeat] = { token: newToken, name: prevName, lastSeen: Date.now() };
-      pushChat(room, 'sys', '系统', `${prevName} 执${SEAT_NAMES[wantSeat]}入座`);
+    // 已经是观战者且不想要座位：只刷新在线状态/昵称
+    if (existing === 'spec' && !wantsSeat) {
+      const spec = room.spectators.get(viewer);
+      if (spec.name !== name) { releaseName(spec.name); spec.name = uniqueName(name); }
+      spec.lastSeen = Date.now();
       bump(room);
-      return json(res, 200, { ok: true, token: newToken, seat: wantSeat, state: snapshot(room, newToken) });
+      return json(res, 200, { ok: true, token: viewer, role: 'spec', state: snapshot(room, viewer) });
     }
 
-    // 新用户
-    if (!wantSeat) {
-      wantSeat = findEmptySeat(room);
+    const finalName = uniqueName(name);
+    const newToken = viewer || token();
+
+    // 决定目标：指定座位 / 自动分配（先空座，再离线超时的座位）/ 观战
+    let target = null;
+    if (SEATS.includes(seat)) {
+      if (!seatFree(room, seat)) {
+        releaseName(finalName);
+        return json(res, 409, { ok: false, error: '该座位已被占用' });
+      }
+      target = seat;
+    } else if (seat === 'auto') {
+      for (const s of SEATS) { if (!room.players[s]) { target = s; break; } }
+      if (!target) for (const s of SEATS) { if (seatFree(room, s)) { target = s; break; } }
     }
 
-    if (wantSeat && room.players[wantSeat] && Date.now() - room.players[wantSeat].lastSeen > 60000) {
-      // 旧玩家离线超时，替换
-      const out = room.players[wantSeat].name;
-      pushChat(room, 'sys', '系统', `${out} 离线超时，座位由 ${finalName} 接替`);
-      releaseName(out);
-      wantSeat = wantSeat;
-    } else if (wantSeat && room.players[wantSeat]) {
-      releaseName(finalName);
-      return json(res, 409, { ok: false, error: '该座位已被占用' });
-    }
-
-    if (!wantSeat) {
-      // 没有空座 → 观战
+    if (!target) {
+      // 没有可用座位 → 观战
       if (room.spectators.size >= MAX_SPECTATORS) {
         releaseName(finalName);
         return json(res, 503, { ok: false, error: '观战人数已满' });
@@ -656,10 +613,35 @@ async function handleFlyChessApi(req, res, pathname, query) {
       return json(res, 200, { ok: true, token: newToken, role: 'spec', state: snapshot(room, newToken) });
     }
 
-    room.players[wantSeat] = { token: newToken, name: finalName, lastSeen: Date.now() };
-    pushChat(room, 'sys', '系统', `${finalName} 执${SEAT_NAMES[wantSeat]}入座`);
+    // 观战者转玩家：沿用原来的昵称（引用计数随之转移）
+    let seatName = finalName;
+    if (existing === 'spec') {
+      const prevSpec = room.spectators.get(viewer);
+      room.spectators.delete(viewer);
+      if (prevSpec) { releaseName(finalName); seatName = prevSpec.name; }
+    }
+
+    // 座位被离线玩家占着 → 接替（AI 座位永不可接替，seatFree 已排除）
+    const prevHolder = room.players[target];
+    if (prevHolder) {
+      releaseName(prevHolder.name);
+      pushChat(room, 'sys', '系统', `${prevHolder.name} 离线超时，座位由 ${seatName} 接替`);
+    }
+
+    room.players[target] = { token: newToken, name: seatName, lastSeen: Date.now(), isAI: false };
+    // 新玩家接手：飞机全部回基地，且不继承上一位未确认的重开投票
+    for (let i = 0; i < NUM_PLANES; i++) room.planes[target][i] = -1;
+    if (room.rematch) room.rematch = room.rematch.filter((s) => s !== target);
+    if (prevHolder && prevHolder.token === room.hostToken) room.hostToken = newToken;
+    if (room.status === 'playing' && room.turn === target) {
+      room.diceRolled = false;
+      room.diceValue = null;
+      room.consecutiveSixes = 0;
+      room.turnStartedAt = Date.now();
+    }
+    pushChat(room, 'sys', '系统', `${seatName} 执${SEAT_NAMES[target]}入座`);
     bump(room);
-    return json(res, 200, { ok: true, token: newToken, seat: wantSeat, state: snapshot(room, newToken) });
+    return json(res, 200, { ok: true, token: newToken, seat: target, state: snapshot(room, newToken) });
   }
 
   if (sub === 'start' && req.method === 'POST') {
@@ -718,20 +700,30 @@ async function handleFlyChessApi(req, res, pathname, query) {
     const seat = roleOf(room, viewer);
     if (!SEATS.includes(seat)) return json(res, 403, { ok: false, error: '观战者不能认输' });
     if (room.status !== 'playing') return json(res, 400, { ok: false, error: '当前没有进行中的对局' });
-    // 飞行棋多人：认输 = 该座位所有人视为退出，但其他座位继续
-    releaseName(room.players[seat].name);
+    // 飞行棋多人：认输 = 该座位空出，其他座位继续
+    const out = room.players[seat];
+    const wasHost = !!out && out.token === room.hostToken;
+    if (out) releaseName(out.name);
     room.players[seat] = null;
-    // 从 planes 里清除（变成别人可以吃的目标已经没用了）
-    for (let i = 0; i < NUM_PLANES; i++) room.planes[seat][i] = -2; // 标记为已移除
+    // 飞机标记为已移除：不再可动、不参与胜负判定
+    for (let i = 0; i < NUM_PLANES; i++) room.planes[seat][i] = -2;
+    if (room.rematch) room.rematch = room.rematch.filter((s) => s !== seat);
     pushChat(room, 'sys', '系统', `${SEAT_NAMES[seat]} 认输，已退出游戏`);
-    // 如果剩余玩家 < 2，结束游戏
-    const stillPlaying = seatedPlayers(room).filter((s) => room.status === 'playing' && s !== seat);
-    // 重新 seated 计算
-    if (seatedPlayers(room).length < 2) {
+
+    // 认输者持有回合 → 立刻把回合交给座位顺序上的下一位，并重置骰子状态
+    if (room.turn === seat) advanceTurn(room, seat, false);
+
+    if (wasHost) transferHost(room, seat);
+
+    const seated = seatedPlayers(room);
+    if (seated.length < 2) {
       room.status = 'over';
       room.endReason = 'resign-all';
-      if (seatedPlayers(room).length === 1) {
-        room.winner = seatedPlayers(room)[0];
+      room.diceRolled = false;
+      room.diceValue = null;
+      room.consecutiveSixes = 0;
+      room.winner = seated.length === 1 ? seated[0] : null;
+      if (room.winner) {
         pushChat(room, 'sys', '系统', `剩余玩家 ${SEAT_NAMES[room.winner]} 自动获胜！`);
       }
     }
@@ -777,47 +769,50 @@ async function handleFlyChessApi(req, res, pathname, query) {
   return json(res, 404, { ok: false, error: 'not found' });
 }
 
-function findEmptySeat(room) {
-  // 优先检查已占座位是否离线超时
-  for (const s of SEATS) {
-    if (!room.players[s]) return s;
-  }
-  return null;
-}
-
 /* ------------------------------------------------------------------ */
 /* 定时任务                                                            */
 /* ------------------------------------------------------------------ */
 
 let maintenanceTimer = null;
 
-function startMaintenance() {
-  if (maintenanceTimer) return;
-  maintenanceTimer = setInterval(() => {
-    const now = Date.now();
-    for (const room of rooms.values()) {
-      // 超时跳过回合
-      if (room.status === 'playing' && now - room.turnStartedAt > ROLL_LIMIT_MS) {
+function sweepRooms(now = Date.now()) {
+  for (const room of rooms.values()) {
+    if (room.status === 'playing') {
+      if (!room.turn || !room.players[room.turn]) {
+        // 回合座位已无人（理论上不会发生）→ 直接推进
+        const prev = room.turn;
+        advanceTurn(room, room.turn, false);
+        if (room.turn !== prev) bump(room);
+      } else if (now - room.turnStartedAt > ROLL_LIMIT_MS) {
+        // 超时跳过回合：重置骰子状态 + 清零连续 6 + 通知所有客户端
         const seat = room.turn;
         pushChat(room, 'sys', '系统', `${SEAT_NAMES[seat]} 超时，跳过本回合`);
         advanceTurn(room, seat, false);
         bump(room);
       }
-      if (now - room.lastActive > ROOM_TTL_MS) {
-        longPoll.clearRoom(room.id);
-        releaseRoomNames(room);
-        rooms.delete(room.id);
+    }
+    if (now - room.lastActive > ROOM_TTL_MS) {
+      longPoll.clearRoom(room.id);
+      releaseRoomNames(room);
+      rooms.delete(room.id);
+    }
+  }
+  for (const room of rooms.values()) {
+    for (const [t, s] of room.spectators) {
+      if (now - s.lastSeen > 10 * 60 * 1000) {
+        room.spectators.delete(t);
+        releaseName(s.name);
       }
     }
-    for (const room of rooms.values()) {
-      for (const [t, s] of room.spectators) {
-        if (now - s.lastSeen > 10 * 60 * 1000) room.spectators.delete(t);
-      }
-      for (const [t, ts] of room.chatRate) {
-        if (now - ts > 60 * 1000) room.chatRate.delete(t);
-      }
+    for (const [t, ts] of room.chatRate) {
+      if (now - ts > 60 * 1000) room.chatRate.delete(t);
     }
-  }, 1000);
+  }
+}
+
+function startMaintenance() {
+  if (maintenanceTimer) return;
+  maintenanceTimer = setInterval(() => sweepRooms(Date.now()), 1000);
 }
 
 function stopMaintenance() {
@@ -841,7 +836,20 @@ module.exports = {
   SEAT_NAMES,
   NUM_PLANES,
   TRACK_SIZE,
+  HOME_STRETCH,
   FINISH,
   JUMP_SQUARES,
   DOUBLE_ROLL_SQUARES,
+  ROLL_LIMIT_MS,
+  OFFLINE_TAKEOVER_MS,
+  startOffset,
+  toGlobalTrack,
+  planMove,
+  movablePlanes,
+  allAtFinish,
+  nextSeatedSeat,
+  advanceTurn,
+  transferHost,
+  seatFree,
+  sweepRooms,
 };

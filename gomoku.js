@@ -108,6 +108,7 @@ function createRoom(name, hostName, opts = {}) {
     },
     spectators: new Map(),
     chat: [],
+    chatSeq: 0,      // 聊天消息 id 单调递增，保证同一次请求内的多条系统消息不重号
     chatRate: new Map(),
     moves: [],
     moveCount: 0,
@@ -189,6 +190,13 @@ function isOnline(member) {
   return !!member && Date.now() - member.lastSeen < PRESENCE_MS;
 }
 
+/** 只统计在线观战者，与棋室内的观战列表保持一致 */
+function onlineSpectatorCount(room) {
+  let n = 0;
+  for (const s of room.spectators.values()) if (isOnline(s)) n += 1;
+  return n;
+}
+
 function roleOf(room, viewerToken) {
   if (room.players.b && room.players.b.token === viewerToken) return 'b';
   if (room.players.w && room.players.w.token === viewerToken) return 'w';
@@ -268,8 +276,9 @@ function snapshot(room, viewerToken) {
 }
 
 function pushChat(room, role, name, text) {
+  room.chatSeq += 1;
   room.chat.push({
-    id: room.seq,
+    id: room.chatSeq,
     role,
     name,
     text,
@@ -420,7 +429,7 @@ function publicRoomList() {
       white: room.players.w ? room.players.w.name : null,
       blackOnline: isOnline(room.players.b),
       whiteOnline: isOnline(room.players.w),
-      spectators: room.spectators.size,
+      spectators: onlineSpectatorCount(room),
       moveCount: room.moveCount,
       lastActive: room.lastActive,
     });
@@ -509,9 +518,17 @@ async function handleGomokuApi(req, res, pathname, query) {
 
     const finalName = uniqueName(name);
     const wantSeat = seat === 'b' || seat === 'w' ? seat : seat === 'auto' ? 'auto' : 'spec';
-    const seatFree = (s) => !room.players[s] || Date.now() - room.players[s].lastSeen > 60000;
+    // 座位可接替的条件：空座，或座位上的人已经离线超过 60 秒；电脑座位永远不可接替
+    const seatFree = (s) => {
+      const holder = room.players[s];
+      return !holder || (!holder.isAI && Date.now() - holder.lastSeen > 60000);
+    };
     let target = null;
     if (wantSeat === 'b' || wantSeat === 'w') {
+      if (room.players[wantSeat] && room.players[wantSeat].isAI) {
+        releaseName(finalName);
+        return json(res, 409, { ok: false, error: '该座位由电脑控制，无法入座' });
+      }
       if (!seatFree(wantSeat)) { releaseName(finalName); return json(res, 409, { ok: false, error: '该座位已被占用' }); }
       if (room.players[wantSeat]) {
         const out = room.players[wantSeat].name;
@@ -683,7 +700,9 @@ async function handleGomokuApi(req, res, pathname, query) {
       return json(res, 409, { ok: false, error: '对局进行中，无法删除' });
     }
     pushChat(room, 'sys', '系统', '创建者已解散棋室');
-    bump(room);
+    cancelAITimer(room);
+    // 让挂起的长轮询直接收到 404，而不是再拿到一份已解散棋室的快照
+    longPoll.clearRoom(room.id);
     releaseRoomNames(room);
     rooms.delete(room.id);
     return json(res, 200, { ok: true });
@@ -714,6 +733,7 @@ function startMaintenance() {
         bump(room);
       }
       if (now - room.lastActive > ROOM_TTL_MS) {
+        cancelAITimer(room);
         longPoll.clearRoom(room.id);
         releaseRoomNames(room);
         rooms.delete(room.id);
@@ -721,7 +741,10 @@ function startMaintenance() {
     }
     for (const room of rooms.values()) {
       for (const [t, s] of room.spectators) {
-        if (now - s.lastSeen > 10 * 60 * 1000) room.spectators.delete(t);
+        if (now - s.lastSeen > 10 * 60 * 1000) {
+          room.spectators.delete(t);
+          releaseName(s.name);
+        }
       }
       for (const [t, ts] of room.chatRate) {
         if (now - ts > 60 * 1000) room.chatRate.delete(t);

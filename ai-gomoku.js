@@ -42,8 +42,10 @@ function cloneBoard(b) {
   return b.map((row) => row.slice());
 }
 
-function boardKey(board, turn) {
-  return turn + ':' + JSON.stringify(board);
+// 置换表键必须带上搜索根视角 me：同一局面、同一落子方，
+// 黑方视角与白方视角算出的分数符号相反，混用会让评估完全反掉。
+function boardKey(board, turn, me) {
+  return me + ':' + turn + ':' + JSON.stringify(board);
 }
 
 /* ------------------------------------------------------------------ */
@@ -191,7 +193,7 @@ function alphaBeta(board, depth, alpha, beta, color, me, tt, ply) {
   const isMax = color === me;
 
   // 先查 TT
-  const key = boardKey(board, color);
+  const key = boardKey(board, color, me);
   const ttEntry = tt.get(key);
   if (ttEntry && ttEntry.depth >= depth) {
     if (ttEntry.flag === TT_FLAG.EXACT) return { score: ttEntry.score, move: ttEntry.bestMove };
@@ -337,4 +339,4 @@ function chooseMove(board, color, level = 'normal') {
   return move || greedyMove(work, color, 0);
 }
 
-module.exports = { chooseMove, evaluate, SIZE, newBoard, cloneBoard, LEVEL_CONFIG };
+module.exports = { chooseMove, evaluate, boardKey, SIZE, newBoard, cloneBoard, LEVEL_CONFIG };

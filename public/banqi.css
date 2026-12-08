@@ -66,6 +66,7 @@
   align-items: center;
   gap: 14px;
   width: 100%;
+  min-width: 0;
 }
 
 .bq-board {
@@ -235,14 +236,15 @@
   font-weight: 700;
 }
 
-/* 同归于尽 / 吃子闪光 */
-.bq-cell.bq-capture::after {
+/* 同归于尽 / 吃子闪光：用 ::before，避免与 .target::after 抢同一个伪元素 */
+.bq-cell.bq-capture::before {
   content: "";
   position: absolute;
   inset: 0;
   border-radius: 12px;
   animation: bq-flash 0.55s ease-out;
   pointer-events: none;
+  z-index: 4;
 }
 
 @keyframes bq-flash {
@@ -379,6 +381,36 @@
 .bq-player-info strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bq-player-info span { font-size: 11px; color: var(--muted); }
 
+.bq-takeover { margin-left: auto; flex: none; }
+
+/* 回合倒计时 */
+.bq-clock {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.bq-clock strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.bq-clock.hot {
+  border-color: rgba(226, 87, 76, 0.5);
+}
+
+.bq-clock.hot strong { color: #ff8a78; }
+
 .bq-stats {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -439,16 +471,17 @@
 }
 
 @media (max-width: 760px) {
-  .room-layout { grid-template-columns: 1fr; }
-  .side-panel { order: 2; }
-  .stage { order: 1; }
-  .chat-panel { order: 3; height: 300px; }
-  .bq-board { width: min(94vw, 520px); }
+  .room-layout { grid-template-columns: minmax(0, 1fr); }
+  /* 区块顺序（计时/操作按钮在棋盘上方）由 styles.css 的 1120px 断点统一处理，这里不再覆盖 */
+  .chat-panel { height: 300px; }
+  /* 相对容器取宽，避免在窄屏上超出容器被裁切 */
+  .bq-board { width: min(100%, 520px); max-width: 100%; }
   .bq-rules { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .bq-card { transition: none; }
   .bq-cell.flippable .bq-back,
-  .bq-cell.target::after { animation: none; }
+  .bq-cell.target::after,
+  .bq-cell.bq-capture::before { animation: none; }
 }

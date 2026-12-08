@@ -403,6 +403,7 @@ function createRoom(name, hostName, opts = {}) {
     },
     spectators: new Map(),
     chat: [],
+    chatSeq: 0,
     chatRate: new Map(),
     moves: [],
     moveCount: 0,
@@ -504,7 +505,8 @@ function positionKey(board, turn) {
 }
 
 function snapshot(room, viewerToken) {
-  const myColor = roleOf(room, viewerToken) || 'spec';
+  const myRole = roleOf(room, viewerToken);
+  const myColor = myRole || 'spec';
   if (room.undoRequest
     && (room.status !== 'playing' || Date.now() > room.undoRequest.deadline)) room.undoRequest = null;
   let legal = null;
@@ -522,10 +524,13 @@ function snapshot(room, viewerToken) {
   const specNames = [];
   for (const s of room.spectators.values()) if (isOnline(s)) specNames.push(s.name);
 
-  const histStart = Math.max(0, room.moves.length - 200);
+  // moves 超过 MAX_MOVES 后会 shift，绝对手数需用 moveCount 反推
+  const movesBase = Math.max(0, room.moveCount - room.moves.length);
+  const keepFrom = Math.max(0, room.moves.length - 200);
+  const histStart = movesBase + keepFrom; // history[0] 之前已走的绝对手数
   const history = [];
-  for (let i = histStart; i < room.moves.length; i++) {
-    history.push({ n: i + 1, color: room.moves[i].piece[0], text: room.moves[i].not || '' });
+  for (let i = keepFrom; i < room.moves.length; i++) {
+    history.push({ n: movesBase + i + 1, color: room.moves[i].piece[0], text: room.moves[i].not || '' });
   }
 
   return {
@@ -540,6 +545,7 @@ function snapshot(room, viewerToken) {
     board: boardJSON(room.board),
     lastMove: room.lastMove,
     history,
+    histStart,
     moveCount: room.moveCount,
     mode: room.mode,
     aiLevel: room.aiLevel,
@@ -558,6 +564,8 @@ function snapshot(room, viewerToken) {
     chat: room.chat.slice(-40),
     rematch: room.rematch.slice(),
     myColor,
+    // null 表示观看者既不是棋手也不在观战名单（被接替或已被清理），前端据此重新弹出加入面板
+    myRole,
     canDelete: !!viewerToken && viewerToken === room.hostToken
       && (room.status !== 'playing' || room.mode === 'ai'),
     legal,
@@ -578,8 +586,10 @@ function snapshot(room, viewerToken) {
 }
 
 function pushChat(room, role, name, text) {
+  // 聊天 id 用房间内独立自增计数器：同一请求里连发多条系统消息也不会撞 id
+  room.chatSeq = (room.chatSeq || 0) + 1;
   room.chat.push({
-    id: room.seq,
+    id: room.chatSeq,
     role,
     name,
     text,
@@ -793,6 +803,9 @@ function publicRoomList() {
   for (const room of rooms.values()) {
     if (room.mode === 'ai') continue; // AI 房间不进大厅
     if (room.status === 'over' && Date.now() - room.lastActive > 20 * 60 * 1000) continue;
+    // 与房间内保持一致：只统计在线观战者
+    let spectators = 0;
+    for (const s of room.spectators.values()) if (isOnline(s)) spectators += 1;
     list.push({
       id: room.id,
       name: room.name,
@@ -801,7 +814,7 @@ function publicRoomList() {
       black: room.players.b ? room.players.b.name : null,
       redOnline: isOnline(room.players.r),
       blackOnline: isOnline(room.players.b),
-      spectators: room.spectators.size,
+      spectators,
       moveCount: room.moveCount,
       lastActive: room.lastActive,
     });
@@ -1197,7 +1210,10 @@ function startMaintenance() {
     }
     for (const room of rooms.values()) {
       for (const [t, s] of room.spectators) {
-        if (now - s.lastSeen > 10 * 60 * 1000) room.spectators.delete(t);
+        if (now - s.lastSeen > 10 * 60 * 1000) {
+          room.spectators.delete(t);
+          releaseName(s.name); // 清理离席观战者时归还昵称，避免名字被永久占用
+        }
       }
       for (const [t, ts] of room.chatRate) {
         if (now - ts > 60 * 1000) room.chatRate.delete(t);

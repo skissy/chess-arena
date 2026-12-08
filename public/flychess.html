@@ -22,7 +22,7 @@
     </div>
   </div>
   <div class="topbar-right">
-    <a class="btn btn-ghost btn-sm topbar-home" href="/">← 游戏大厅</a>
+    <a class="btn btn-ghost btn-sm topbar-home" href="index.html">← 游戏大厅</a>
     <div class="stat"><em id="statRooms">0</em><span>棋室</span></div>
     <div class="stat"><em id="statLive">0</em><span>对局中</span></div>
   </div>
@@ -133,6 +133,7 @@
           <button id="rollBtn" class="btn btn-primary roll-btn" disabled>投骰子</button>
         </div>
         <div class="hint" id="turnHint">等待至少 2 人入座…</div>
+        <div id="turnClock" class="hint turn-clock hidden"></div>
         <div id="planePickHint" class="hint plane-pick-hint hidden">点击高亮的飞机移动</div>
       </div>
 
@@ -162,22 +163,13 @@
       <div class="board-frame fly-board-frame">
         <canvas id="boardCanvas"></canvas>
         <div id="banner" class="banner hidden"></div>
-        <div id="joinOverlay" class="join-overlay hidden">
-          <div class="join-card">
-            <h3>加入棋室</h3>
-            <p id="joinDesc">选择一个空位入座，或观战</p>
-            <div class="join-actions" id="joinSeatActions">
-              <!-- 动态生成 -->
-            </div>
-          </div>
-        </div>
       </div>
     </div>
 
     <!-- 右侧：聊天 -->
     <aside class="panel chat-panel">
       <div class="chat-head">
-        <span>棋室弹幕</span>
+        <span>棋室聊天</span>
       </div>
       <div id="chatList" class="chat-list"></div>
       <form id="chatForm" class="chat-form">

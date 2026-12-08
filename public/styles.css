@@ -247,6 +247,12 @@ select.input option {
   border-color: rgba(227, 176, 106, 0.35);
   background: rgba(255, 255, 255, 0.055);
 }
+/* 键盘可达：棋室卡片是 role="button" 的 div，需要显式焦点环 */
+.room-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-color: rgba(227, 176, 106, 0.5);
+}
 .room-card::after {
   content: "";
   position: absolute;
@@ -716,9 +722,30 @@ select.input option {
 
 @media (max-width: 1120px) {
   .room-layout { grid-template-columns: 1fr; }
-  .stage { order: 1; }
-  .side-panel { order: 2; }
-  .chat-panel { order: 3; height: 420px; min-height: 320px; }
+  /* 单列布局：把关键信息（计时 / 回合提示 / 操作按钮）提到棋盘上方，
+     否则手机上要先滚动才能看到倒计时和认输、悔棋按钮。
+     side-panel 自身不再占盒，子块直接成为 room-layout 的网格项以便各自排序。 */
+  .side-panel { display: contents; }
+  .side-panel > .side-block {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: 14px;
+    order: 10;
+  }
+  .side-panel > .side-block.spectators { border-top: 1px solid var(--line); padding-top: 14px; }
+  /* 默认（象棋 / 五子棋）：第 1 块座位+计时、第 2 块提示+操作 */
+  .side-panel > .side-block:nth-child(1),
+  .side-panel > .side-block:nth-child(2) { order: 1; }
+  /* 暗棋：第 2 块是统计，放回棋盘下方；第 3 块是操作按钮 */
+  .bq-layout .side-panel > .side-block:nth-child(2) { order: 10; }
+  .bq-layout .side-panel > .side-block:nth-child(3) { order: 2; }
+  /* 飞行棋：座位区较高，骰子区与操作按钮优先 */
+  .fly-layout .side-panel > .side-block:nth-child(1) { order: 10; }
+  .fly-layout .side-panel > .side-block:nth-child(2) { order: 1; }
+  .fly-layout .side-panel > .side-block:nth-child(3) { order: 2; }
+  .stage { order: 5; }
+  .chat-panel { order: 20; height: 420px; min-height: 320px; }
   .board-frame { max-width: 560px; }
 }
 

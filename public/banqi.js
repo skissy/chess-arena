@@ -33,11 +33,17 @@ const S = {
   roomId: null,
   token: '',
   seq: 0,
-  polling: false,
   selected: null,
   boardKey: '',
   lastActionKey: '',
+  chatKey: '',
+  recvAt: 0,
+  clockTimer: null,
 };
+
+// 轮询代次：每次进入/离开棋室自增，旧循环与旧响应一律作废
+let pollGen = 0;
+let pollAbort = null;
 
 /* ---------- 工具 ---------- */
 function esc(s) {
@@ -46,6 +52,14 @@ function esc(s) {
   }[c]));
 }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+/** localStorage 在隐私模式等场景可能抛错，统一兜底 */
+function lsGet(key) {
+  try { return localStorage.getItem(key); } catch (e) { return null; }
+}
+function lsSet(key, value) {
+  try { localStorage.setItem(key, value); } catch (e) { /* 忽略 */ }
+}
 
 let toastTimer = null;
 function toast(msg) {
@@ -57,18 +71,23 @@ function toast(msg) {
 }
 
 function nick() {
-  let n = localStorage.getItem('banqi.nick');
+  let n = lsGet('banqi.nick');
   if (!n) {
     n = NICK_POOL[Math.floor(Math.random() * NICK_POOL.length)];
-    localStorage.setItem('banqi.nick', n);
+    lsSet('banqi.nick', n);
   }
   return n;
 }
 function setNick(n) {
   n = (n || '').trim().slice(0, 12);
-  if (n) localStorage.setItem('banqi.nick', n);
+  if (n) lsSet('banqi.nick', n);
 }
 function tokenKey(roomId) { return 'banqi.token.' + roomId; }
+
+function fmtClock(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+}
 
 async function post(path, payload) {
   const r = await fetch(path, {
@@ -115,7 +134,7 @@ async function confirmDialog(title, message, confirmText = '确定') {
 
 async function loadLobby() {
   try {
-    const r = await fetch('/api/banqi/rooms', { cache: 'no-store' });
+    const r = await fetch('api/banqi/rooms', { cache: 'no-store' });
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || '加载失败');
     S.rooms = d.rooms || [];
@@ -180,8 +199,8 @@ async function createRoom() {
   const roomName = $('roomNameInput').value.trim() || '暗兽棋对局';
 
   try {
-    const d = await post('/api/banqi/rooms', { name: usedName, roomName });
-    localStorage.setItem(tokenKey(d.roomId), d.token);
+    const d = await post('api/banqi/rooms', { name: usedName, roomName });
+    lsSet(tokenKey(d.roomId), d.token);
     enterRoom(d.roomId, d.token);
   } catch (e) {
     toast('创建失败：' + e.message);
@@ -189,13 +208,13 @@ async function createRoom() {
 }
 
 async function joinRoom(roomId) {
-  const existingToken = localStorage.getItem(tokenKey(roomId)) || '';
+  const existingToken = lsGet(tokenKey(roomId)) || '';
   try {
-    const d = await post('/api/banqi/rooms/' + roomId + '/join', {
+    const d = await post('api/banqi/rooms/' + roomId + '/join', {
       token: existingToken,
       name: nick(),
     });
-    localStorage.setItem(tokenKey(roomId), d.token);
+    lsSet(tokenKey(roomId), d.token);
     enterRoom(roomId, d.token);
   } catch (e) {
     toast('加入失败：' + e.message);
@@ -207,6 +226,10 @@ async function joinRoom(roomId) {
  * ============================================================ */
 
 function enterRoom(roomId, token) {
+  // 作废上一个棋室的轮询循环与在途请求
+  pollGen += 1;
+  if (pollAbort) { pollAbort.abort(); pollAbort = null; }
+
   S.roomId = roomId;
   S.token = token;
   S.view = 'room';
@@ -215,60 +238,88 @@ function enterRoom(roomId, token) {
   S.boardKey = '';
   S.selected = null;
   S.lastActionKey = '';
+  S.chatKey = '';
+  S.recvAt = 0;
 
   $('lobby').classList.add('hidden');
   $('roomView').classList.remove('hidden');
+  $('board').innerHTML = '';
+  $('chatList').innerHTML = '';
+  $('banner').classList.add('hidden');
   if (location.hash !== '#r=' + roomId) location.hash = '#r=' + roomId;
 
-  S.polling = false;
-  startPolling();
+  clearInterval(S.clockTimer);
+  S.clockTimer = setInterval(tickClock, 250);
+
+  startPolling(pollGen);
 }
 
 function leaveRoom() {
+  pollGen += 1;
+  if (pollAbort) { pollAbort.abort(); pollAbort = null; }
+  clearInterval(S.clockTimer);
+  S.clockTimer = null;
+
   S.view = 'lobby';
   S.room = null;
   S.roomId = null;
   S.token = '';
+  S.seq = 0;
   S.selected = null;
+  S.boardKey = '';
+  S.lastActionKey = '';
+  S.chatKey = '';
   $('roomView').classList.add('hidden');
   $('lobby').classList.remove('hidden');
   location.hash = '';
-  stopPolling();
   loadLobby();
 }
 
 /* ---------- 长轮询 ---------- */
 
-async function startPolling() {
-  if (S.polling) return;
-  S.polling = true;
-  await doSync(false);
-  while (S.polling && S.view === 'room') {
-    await doSync(true);
+async function startPolling(gen) {
+  while (gen === pollGen && S.view === 'room') {
+    if (!S.roomId || !S.token) { await sleep(500); continue; }
+    await doSync(gen);
   }
 }
 
-function stopPolling() { S.polling = false; }
-
-async function doSync(long) {
-  if (!S.roomId || !S.token) return;
+async function doSync(gen) {
+  const roomId = S.roomId;
+  const token = S.token;
+  if (!roomId || !token) return;
+  const ctl = new AbortController();
+  pollAbort = ctl;
   try {
     const since = S.seq || 0;
-    const url = `/api/banqi/rooms/${S.roomId}/sync?token=${encodeURIComponent(S.token)}&since=${since}`;
-    const r = await fetch(url, long ? {} : { cache: 'no-store' });
+    const url = `api/banqi/rooms/${roomId}/sync?token=${encodeURIComponent(token)}&since=${since}`;
+    const r = await fetch(url, { cache: 'no-store', signal: ctl.signal });
+    if (gen !== pollGen || S.roomId !== roomId) return;
     if (r.status === 404) {
       toast('棋室不存在或已过期');
       leaveRoom();
       return;
     }
     const d = await r.json();
-    if (!d.ok) { await sleep(1500); return; }
-    S.seq = d.state.seq;
-    S.room = d.state;
-    renderRoom();
+    if (gen !== pollGen || S.roomId !== roomId) return;
+    if (!d.ok || !d.state) { await sleep(1500); return; }
+    applyState(d.state);
   } catch (e) {
+    if (gen !== pollGen || (e && e.name === 'AbortError')) return;
     await sleep(2000);
+  } finally {
+    if (pollAbort === ctl) pollAbort = null;
   }
+}
+
+/** 统一入口：只接受本棋室、且不比当前状态更旧的快照 */
+function applyState(state) {
+  if (!state || !S.roomId || state.id !== S.roomId) return;
+  if (S.room && state.seq < S.seq) return;
+  S.room = state;
+  S.seq = state.seq;
+  S.recvAt = performance.now();
+  renderRoom();
 }
 
 /* ---------- 渲染 ---------- */
@@ -292,12 +343,14 @@ function renderRoom() {
   else { chip.classList.add('over'); chip.textContent = '已结束'; }
 
   // 玩家面板
+  const seated = room.mySlot === 'a' || room.mySlot === 'b';
   for (const slot of ['a', 'b']) {
     const el = slot === 'a' ? $('playerA') : $('playerB');
     const p = room.players[slot];
     const dot = el.querySelector('.bq-player-dot');
     const nameEl = el.querySelector('.bq-player-info strong');
     const metaEl = el.querySelector('.bq-player-info span');
+    const takeBtn = el.querySelector('.bq-takeover');
 
     dot.className = 'bq-player-dot';
     if (p) {
@@ -314,6 +367,13 @@ function renderRoom() {
       metaEl.textContent = slot === 'a' ? '房主 · 先手翻牌' : '挑战者';
     }
     el.classList.toggle('active', room.status === 'playing' && room.turn === slot);
+
+    // 空位或持有者离线超过 60 秒 → 允许观战者接替
+    const canTake = !seated && room.mySlot !== slot && !!(room.takeover && room.takeover[slot]);
+    if (takeBtn) {
+      takeBtn.classList.toggle('hidden', !canTake);
+      takeBtn.textContent = p ? '接替座位' : '入座';
+    }
   }
 
   // 计数
@@ -323,14 +383,13 @@ function renderRoom() {
 
   // 我的身份
   const myRole = $('myRole');
-  if (room.mySlot === 'a' || room.mySlot === 'b') {
+  if (seated) {
     myRole.textContent = room.myColor ? COLOR_NAMES[room.myColor] : '在席（阵营待定）';
   } else {
     myRole.textContent = '观战者';
   }
 
   // 按钮
-  const seated = room.mySlot === 'a' || room.mySlot === 'b';
   $('resignBtn').disabled = !(seated && room.status === 'playing');
   $('rematchBtn').classList.toggle('hidden', !(seated && room.status === 'over'));
   const myRematch = room.rematch && (room.mySlot === 'a' ? room.rematch.a : room.mySlot === 'b' ? room.rematch.b : false);
@@ -340,6 +399,7 @@ function renderRoom() {
 
   // 回合提示
   $('turnHint').textContent = turnHintText(room);
+  tickClock();
 
   // 观战区
   $('specCount').textContent = room.spectatorsCount;
@@ -350,6 +410,24 @@ function renderRoom() {
   renderBoard(room);
   renderChat(room);
   renderBanner(room);
+}
+
+/** 回合倒计时：超时后服务端会自动替该玩家行动 */
+function tickClock() {
+  const room = S.room;
+  const el = $('turnClock');
+  const box = $('turnClockBox');
+  if (!el || !box) return;
+  if (!room || room.status !== 'playing') {
+    el.textContent = '--';
+    box.classList.remove('hot');
+    box.title = '';
+    return;
+  }
+  const left = Math.max(0, room.timeLeft - (performance.now() - S.recvAt));
+  el.textContent = left > 0 ? fmtClock(left) : '超时';
+  box.classList.toggle('hot', left <= 10000);
+  box.title = left > 0 ? '超时后系统会自动替当前玩家行动' : '已超时，系统即将自动行动';
 }
 
 function turnHintText(room) {
@@ -419,7 +497,7 @@ function rebuildBoard(room) {
       face.className = 'bq-face ' + (cell.c === 'r' ? 'red' : 'blue');
 
       const img = document.createElement('img');
-      img.src = '/assets/banqi/' + animal.key + '.jpg';
+      img.src = 'assets/banqi/' + animal.key + '.jpg';
       img.alt = animal.name;
       img.draggable = false;
       face.appendChild(img);
@@ -492,14 +570,11 @@ function updateBoardHints(room) {
     if (i === S.selected) el.classList.add('selected');
   }
 
-  // 最后一步的吃子闪光
+  // 最后一步的吃子闪光：只有真正吃子 / 同归于尽才闪
   const actionKey = last ? JSON.stringify(last) : '';
-  if (actionKey && actionKey !== S.lastActionKey) {
-    let flashIndex = null;
-    if (last.type === 'move') flashIndex = last.to;
-    else flashIndex = last.i;
-    const el = boardEl.children[flashIndex];
-    if (el && last.type === 'move') {
+  if (actionKey && actionKey !== S.lastActionKey && last.type === 'move' && (last.captured || last.mutual)) {
+    const el = boardEl.children[last.to];
+    if (el) {
       el.classList.remove('bq-capture');
       void el.offsetWidth;
       el.classList.add('bq-capture');
@@ -521,28 +596,44 @@ function onBoardClick(e) {
   const i = Number(cellEl.dataset.i);
   const cell = room.board[i];
 
-  // 安放棋子
-  if (S.selected != null && room.legal && (room.legal[S.selected] || []).includes(i)) {
-    doMove(S.selected, i);
-    return;
-  }
+  // 已选中己方棋子：只接受合法目标，其余点击一律不翻牌、不消耗回合
+  if (S.selected != null) {
+    const targets = (room.legal && room.legal[S.selected]) || [];
+    if (targets.includes(i)) { doMove(S.selected, i); return; }
 
-  // 翻牌
-  if (cell && cell.h) {
-    if (room.canFlip) doFlip(i);
-    return;
-  }
-
-  // 选中 / 取消己方明棋
-  if (cell && !cell.h && room.canMove && cell.c === room.myColor) {
-    S.selected = S.selected === i ? null : i;
+    if (cell && !cell.h && cell.c === room.myColor) {
+      // 换成另一枚己方棋子 / 再点一次取消
+      S.selected = S.selected === i ? null : i;
+      updateBoardHints(room);
+      return;
+    }
+    if (cell && cell.h) {
+      toast('暗棋不能直接踩，请先翻开（已取消选中）');
+      S.selected = null;
+      updateBoardHints(room);
+      return;
+    }
+    if (cell) {
+      toast('等级不够，不能吃掉对方');
+      return;
+    }
+    toast('只能移动到相邻的格子（已取消选中）');
+    S.selected = null;
     updateBoardHints(room);
     return;
   }
 
-  // 点空位取消选择
-  if (!cell) {
-    S.selected = null;
+  // 未选中任何棋子
+  if (cell && cell.h) {
+    if (room.canFlip) doFlip(i);
+    else toast('现在不能翻牌');
+    return;
+  }
+
+  if (cell && !cell.h) {
+    if (!room.canMove) { toast('请先翻开一张牌确定阵营'); return; }
+    if (cell.c !== room.myColor) { toast('只能移动己方棋子'); return; }
+    S.selected = i;
     updateBoardHints(room);
   }
 }
@@ -551,9 +642,9 @@ function onBoardClick(e) {
 
 async function doFlip(index) {
   try {
-    const d = await post(`/api/banqi/rooms/${S.roomId}/flip`, { token: S.token, index });
+    const d = await post(`api/banqi/rooms/${S.roomId}/flip`, { token: S.token, index });
     S.selected = null;
-    if (d.state) { S.room = d.state; S.seq = d.state.seq; renderRoom(); }
+    applyState(d.state);
   } catch (e) {
     toast(e.message);
   }
@@ -561,9 +652,9 @@ async function doFlip(index) {
 
 async function doMove(from, to) {
   try {
-    const d = await post(`/api/banqi/rooms/${S.roomId}/move`, { token: S.token, from, to });
+    const d = await post(`api/banqi/rooms/${S.roomId}/move`, { token: S.token, from, to });
     S.selected = null;
-    if (d.state) { S.room = d.state; S.seq = d.state.seq; renderRoom(); }
+    applyState(d.state);
   } catch (e) {
     toast(e.message);
   }
@@ -574,8 +665,8 @@ async function doResign() {
   const ok = await confirmDialog('认输', '确定认输吗？本局将判负。', '确定认输');
   if (!ok) return;
   try {
-    const d = await post(`/api/banqi/rooms/${S.roomId}/resign`, { token: S.token });
-    if (d.state) { S.room = d.state; S.seq = d.state.seq; renderRoom(); }
+    const d = await post(`api/banqi/rooms/${S.roomId}/resign`, { token: S.token });
+    applyState(d.state);
   } catch (e) {
     toast(e.message);
   }
@@ -583,8 +674,8 @@ async function doResign() {
 
 async function doRematch() {
   try {
-    const d = await post(`/api/banqi/rooms/${S.roomId}/rematch`, { token: S.token });
-    if (d.state) { S.room = d.state; S.seq = d.state.seq; renderRoom(); }
+    const d = await post(`api/banqi/rooms/${S.roomId}/rematch`, { token: S.token });
+    applyState(d.state);
     toast(d.restarted ? '新的一局开始了' : '已申请，等待对手确认');
   } catch (e) {
     toast(e.message);
@@ -595,7 +686,7 @@ async function doDelete() {
   const ok = await confirmDialog('解散棋室', '确定解散这个棋室吗？', '确定解散');
   if (!ok) return;
   try {
-    await post(`/api/banqi/rooms/${S.roomId}/delete`, { token: S.token });
+    await post(`api/banqi/rooms/${S.roomId}/delete`, { token: S.token });
     leaveRoom();
   } catch (e) {
     toast(e.message);
@@ -604,15 +695,35 @@ async function doDelete() {
 
 async function doChat(text) {
   try {
-    await post(`/api/banqi/rooms/${S.roomId}/chat`, { token: S.token, text });
+    await post(`api/banqi/rooms/${S.roomId}/chat`, { token: S.token, text });
   } catch (e) {
     toast(e.message);
   }
 }
 
+/** 接替离线超过 60 秒的座位（或坐进空位） */
+async function takeSeat(slot) {
+  if (!S.roomId) return;
+  try {
+    const d = await post(`api/banqi/rooms/${S.roomId}/join`, {
+      token: S.token,
+      name: nick(),
+      seat: slot,
+    });
+    if (d.token) {
+      S.token = d.token;
+      lsSet(tokenKey(S.roomId), d.token);
+    }
+    applyState(d.state);
+    toast(d.slot === 'spec' ? '座位已被占用，你正在观战' : '已入座');
+  } catch (e) {
+    toast('入座失败：' + e.message);
+  }
+}
+
 function inviteLink() {
   if (!S.roomId) return;
-  const link = location.origin + '/banqi.html#r=' + S.roomId;
+  const link = new URL('banqi.html#r=' + S.roomId, location.href).href;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(link).then(() => toast('邀请链接已复制'), () => toast(link));
   } else {
@@ -622,18 +733,36 @@ function inviteLink() {
 
 /* ---------- 聊天 / 横幅 ---------- */
 
+function chatClass(c) {
+  if (c.role === 'sys') return 'sys';
+  if (c.role === 'spec') return 'spec';
+  // 颜色取自消息产生时的阵营，重开后旧消息不会变色
+  if (c.color === 'r') return 'r';
+  if (c.color === 'b') return 'b';
+  return '';
+}
+
 function renderChat(room) {
   const list = $('chatList');
   const chats = room.chat || [];
-  list.innerHTML = chats.map((c) => {
-    let cls = c.role;
-    if (c.role === 'a' || c.role === 'b') {
-      const p = room.players[c.role];
-      cls = p && p.color === 'r' ? 'r' : 'b';
-    }
-    return `<div class="msg ${cls}"><span class="who">${esc(c.name)}:</span>${esc(c.text)}</div>`;
-  }).join('');
-  list.scrollTop = list.scrollHeight;
+  const key = chats.map((c) => c.id + ':' + (c.color || '') + ':' + c.text).join('|');
+  if (key === S.chatKey) return;
+  S.chatKey = key;
+
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  const prevTop = list.scrollTop;
+  const prevHeight = list.scrollHeight;
+
+  list.innerHTML = chats.map((c) => (
+    `<div class="msg ${chatClass(c)}"><span class="who">${esc(c.name)}:</span>${esc(c.text)}</div>`
+  )).join('');
+
+  // 用户在翻看历史时保持阅读位置，否则贴底
+  const prevBehavior = list.style.scrollBehavior;
+  list.style.scrollBehavior = 'auto';
+  if (nearBottom) list.scrollTop = list.scrollHeight;
+  else list.scrollTop = Math.max(0, prevTop + (list.scrollHeight - prevHeight));
+  list.style.scrollBehavior = prevBehavior;
 }
 
 function endReasonText(reason) {
@@ -654,8 +783,16 @@ function renderBanner(room) {
     return;
   }
   let title;
-  if (room.winner === 'draw') title = '本局和棋';
-  else title = `${COLOR_NAMES[room.winner] || ''}获胜`;
+  if (room.winner === 'draw') {
+    title = '本局和棋';
+  } else if (room.winner) {
+    title = `${COLOR_NAMES[room.winner] || ''}获胜`;
+  } else if (room.winnerSlot && room.players && room.players[room.winnerSlot]) {
+    // 阵营未定就结束（如首翻前认输）：按座位宣布，不虚构颜色
+    title = `${room.players[room.winnerSlot].name} 获胜`;
+  } else {
+    title = '本局结束';
+  }
   const sub = endReasonText(room.endReason);
   banner.innerHTML = `${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}`;
   banner.classList.remove('hidden');
@@ -677,6 +814,9 @@ function init() {
   $('resignBtn').addEventListener('click', doResign);
   $('rematchBtn').addEventListener('click', doRematch);
   $('board').addEventListener('click', onBoardClick);
+  document.querySelectorAll('.bq-takeover').forEach((btn) => {
+    btn.addEventListener('click', () => takeSeat(btn.dataset.slot));
+  });
 
   $('chatForm').addEventListener('submit', (e) => {
     e.preventDefault();
