@@ -91,8 +91,6 @@ const S = {
   histSig: '',
   hover: null,
   touchMode: false,
-  pendingTap: null,
-  pendingTimer: null,
   busy: false,
   polling: false,
   choseSpec: false,
@@ -315,7 +313,6 @@ function enterRoom(roomId) {
   S.room = null;
   S.seq = 0;
   S.hover = null;
-  clearPendingTap();
   S.choseSpec = false;
   S.joined = false;
   S.lastChatId = 0;
@@ -350,7 +347,6 @@ function leaveRoom(silent) {
   S.room = null;
   S.seq = 0;
   S.hover = null;
-  clearPendingTap();
   if (silent) return;
   S.view = 'lobby';
   if (location.hash) history.replaceState(null, '', location.pathname);
@@ -428,12 +424,6 @@ function applyState(st) {
   S.seq = st.seq;
   S.role = st.myColor;
   S.recvAt = performance.now();
-
-  // 轮次或对局状态变化后，作废触屏待确认的落点
-  if (S.pendingTap && (st.turn !== st.myColor || st.status !== 'playing')) {
-    clearPendingTap();
-    S.hover = null;
-  }
 
   if (st.myColor !== 'spec') {
     S.joined = true;
@@ -754,7 +744,6 @@ async function sendMove(x, y) {
   if (!st) return;
   S.busy = true;
   S.hover = null;
-  clearPendingTap();
   // 乐观更新
   const board = st.board || (st.board = []);
   while (board.length < SIZE) board.push([]);
@@ -970,23 +959,13 @@ function drawBoard() {
     ctx.restore();
   }
 
-  // 4. 悬停预览（触屏模式下作为待确认落点，显示更明显）
+  // 4. 悬停预览（触屏不会走到这里：hover 只在鼠标移动时产生）
   if (S.hover && st.status === 'playing' && st.myColor === st.turn && st.myColor !== 'spec') {
     const { x, y } = S.hover;
     if (!board[y] || !board[y][x]) {
       const sp = st.myColor === 'b' ? stoneCache.b : stoneCache.w;
-      const pending = S.touchMode && S.pendingTap
-        && S.pendingTap.x === x && S.pendingTap.y === y;
-      ctx.save(); ctx.globalAlpha = pending ? 0.72 : 0.38;
+      ctx.save(); ctx.globalAlpha = 0.38;
       CanvasUtils.drawCenteredSprite(ctx, sp, px(x), py(y), dpr);
-      if (pending) {
-        ctx.beginPath();
-        ctx.arc(px(x), py(y), Math.max(4, cell * 0.52), 0, Math.PI * 2);
-        ctx.strokeStyle = pal.win;
-        ctx.lineWidth = 2;
-        ctx.globalAlpha = 0.9;
-        ctx.stroke();
-      }
       ctx.restore();
     }
   }
@@ -1156,15 +1135,8 @@ function hitTest(clientX, clientY) {
   return { x: c, y: r };
 }
 
-function clearPendingTap() {
-  S.pendingTap = null;
-  if (S.pendingTimer) {
-    clearTimeout(S.pendingTimer);
-    S.pendingTimer = null;
-  }
-}
-
-// 触屏先预览、再点同一交叉点确认，避免 15 路棋盘上误触直接落子
+// 触屏与鼠标同样一次点击即落子：触屏没有 hover，
+// 若改成「先预览再确认」，第一下轻点不会产生任何请求，服务端的 AI 也就不会被触发
 canvas.addEventListener('pointerdown', (e) => {
   S.touchMode = e.pointerType === 'touch';
 });
@@ -1207,24 +1179,6 @@ canvas.addEventListener('click', (e) => {
     return;
   }
   if (st.board[hit.y] && st.board[hit.y][hit.x]) return;
-
-  if (S.touchMode) {
-    const p = S.pendingTap;
-    if (!p || p.x !== hit.x || p.y !== hit.y) {
-      clearPendingTap();
-      S.pendingTap = hit;
-      S.hover = hit;
-      S.pendingTimer = setTimeout(() => {
-        S.pendingTap = null;
-        S.pendingTimer = null;
-        S.hover = null;
-        scheduleDraw();
-      }, 4000);
-      scheduleDraw();
-      return;
-    }
-    clearPendingTap();
-  }
   sendMove(hit.x, hit.y);
 });
 
