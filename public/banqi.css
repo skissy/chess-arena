@@ -461,22 +461,25 @@
 }
 
 /* ---------- 响应式 ---------- */
-@media (max-width: 1080px) {
-  .room-layout { grid-template-columns: 220px minmax(0, 1fr); }
-  .chat-panel {
-    grid-column: 1 / -1;
-    height: 320px;
-    min-height: 0;
+/* 单列布局与区块排序统一由 styles.css 的 1120px 断点处理，
+   这里不再覆盖 room-layout，避免与 display: contents 的网格排序冲突 */
+@media (max-width: 760px) {
+  .chat-panel { height: 300px; }
+  /* 相对容器取宽，避免在窄屏上超出容器被裁切；同时限制高度适配横屏 */
+  .bq-board {
+    width: min(100%, 520px, 70vh);
+    width: min(100%, 520px, 70dvh);
+    max-width: 100%;
   }
+  .bq-rules { display: none; }
 }
 
-@media (max-width: 760px) {
-  .room-layout { grid-template-columns: minmax(0, 1fr); }
-  /* 区块顺序（计时/操作按钮在棋盘上方）由 styles.css 的 1120px 断点统一处理，这里不再覆盖 */
-  .chat-panel { height: 300px; }
-  /* 相对容器取宽，避免在窄屏上超出容器被裁切 */
-  .bq-board { width: min(100%, 520px); max-width: 100%; }
-  .bq-rules { display: none; }
+/* 平板/横屏同样按视口高度收一收，避免棋盘高过屏幕 */
+@media (min-width: 761px) and (max-width: 1120px) {
+  .bq-board {
+    width: min(100%, 620px, 70vh);
+    width: min(100%, 620px, 70dvh);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -50,6 +50,8 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 14px clamp(16px, 4vw, 40px);
+  padding-left: max(clamp(16px, 4vw, 40px), env(safe-area-inset-left));
+  padding-right: max(clamp(16px, 4vw, 40px), env(safe-area-inset-right));
   max-width: 1440px;
   margin: 0 auto;
 }
@@ -99,6 +101,8 @@ body {
   max-width: 1440px;
   margin: 0 auto;
   padding: 8px clamp(16px, 4vw, 40px) 40px;
+  padding-left: max(clamp(16px, 4vw, 40px), env(safe-area-inset-left));
+  padding-right: max(clamp(16px, 4vw, 40px), env(safe-area-inset-right));
 }
 
 /* ---------------- 大厅 ---------------- */
@@ -183,7 +187,9 @@ select.input option {
   transition: transform .12s, background .18s, border-color .18s, opacity .18s;
   white-space: nowrap;
 }
-.btn:hover { transform: translateY(-1px); }
+@media (hover: hover) {
+  .btn:hover { transform: translateY(-1px); }
+}
 .btn:active { transform: translateY(0); }
 .btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 
@@ -195,7 +201,9 @@ select.input option {
 .btn-red { background: linear-gradient(140deg, #ef7268, #d1463b); color: #fff; }
 .btn-blue { background: linear-gradient(140deg, #86b6ff, #4b83e8); color: #fff; }
 .btn-ghost { background: transparent; border-color: var(--line); color: var(--text); }
-.btn-ghost:hover { background: rgba(255, 255, 255, 0.05); }
+@media (hover: hover) {
+  .btn-ghost:hover { background: rgba(255, 255, 255, 0.05); }
+}
 .btn-danger { background: rgba(226, 87, 76, 0.14); color: #ff8d83; border-color: rgba(226, 87, 76, 0.3); }
 .btn-sm { height: 36px; padding: 0 14px; font-size: 13px; border-radius: 10px; }
 .btn small { font-size: 11px; opacity: .75; font-weight: 400; }
@@ -242,10 +250,12 @@ select.input option {
   position: relative;
   overflow: hidden;
 }
-.room-card:hover {
-  transform: translateY(-2px);
-  border-color: rgba(227, 176, 106, 0.35);
-  background: rgba(255, 255, 255, 0.055);
+@media (hover: hover) {
+  .room-card:hover {
+    transform: translateY(-2px);
+    border-color: rgba(227, 176, 106, 0.35);
+    background: rgba(255, 255, 255, 0.055);
+  }
 }
 /* 键盘可达：棋室卡片是 role="button" 的 div，需要显式焦点环 */
 .room-card:focus-visible {
@@ -352,7 +362,9 @@ select.input option {
   display: block;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .4);
 }
-.skin-btn:hover { background: rgba(255, 255, 255, .05); color: var(--text); }
+@media (hover: hover) {
+  .skin-btn:hover { background: rgba(255, 255, 255, .05); color: var(--text); }
+}
 .skin-btn.active { border-color: rgba(227, 176, 106, .5); background: rgba(227, 176, 106, .12); color: var(--text); }
 
 .board-frame[data-skin="ink"] {
@@ -655,6 +667,7 @@ select.input option {
   display: flex;
   flex-direction: column;
   height: min(720px, calc(100vh - 170px));
+  height: min(720px, calc(100dvh - 170px));
   min-height: 420px;
   overflow: hidden;
 }
@@ -704,7 +717,7 @@ select.input option {
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 32px;
+  bottom: max(32px, calc(env(safe-area-inset-bottom) + 16px));
   transform: translate(-50%, 20px);
   padding: 10px 20px;
   border-radius: 12px;
@@ -746,16 +759,33 @@ select.input option {
   .fly-layout .side-panel > .side-block:nth-child(3) { order: 2; }
   .stage { order: 5; }
   .chat-panel { order: 20; height: 420px; min-height: 320px; }
-  .board-frame { max-width: 560px; }
+  .board-frame {
+    max-width: min(560px, 70vh);
+    max-width: min(560px, 70dvh);
+  }
 }
 
 @media (max-width: 640px) {
   .brand-text span { display: none; }
+  .brand-seal { width: 36px; height: 36px; font-size: 18px; }
+  .brand-text strong { font-size: 15px; letter-spacing: 1px; }
+  .topbar-right { gap: 6px; }
   .stat { min-width: 62px; padding: 5px 10px; }
   .room-bar { flex-wrap: wrap; }
   .hero { padding-top: 8px; }
   .create-box .input { flex: 1 1 100%; }
+  /* 16px 字号避免 iOS Safari 聚焦输入框时自动缩放页面 */
+  .input { font-size: 16px; }
+  .btn-sm { height: 44px; padding: 0 16px; }
+  .skin-btn { height: 44px; padding: 0 12px; }
+  .chat-form .input { height: 44px; }
   .board-frame { padding: 4px; border-radius: 16px; }
   .danmaku-layer { inset: 4px; border-radius: 12px; }
   .danmaku-item { font-size: 13px; }
+}
+
+/* 窄屏隐藏顶栏统计，避免顶栏溢出；首页由 home.css 保留「在线 / 棋室」 */
+@media (max-width: 560px) {
+  .topbar .stat { display: none; }
+  .brand-seal { width: 34px; height: 34px; font-size: 17px; }
 }

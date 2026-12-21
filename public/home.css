@@ -8,6 +8,8 @@
   max-width: 1120px;
   margin: 0 auto;
   padding: 0 clamp(16px, 4vw, 40px) 48px;
+  padding-left: max(clamp(16px, 4vw, 40px), env(safe-area-inset-left));
+  padding-right: max(clamp(16px, 4vw, 40px), env(safe-area-inset-right));
 }
 
 .home-hero {
@@ -86,13 +88,15 @@
   background: radial-gradient(circle, rgba(201, 74, 58, 0.34), transparent 68%);
 }
 
-.game-card:hover {
-  transform: translateY(-4px);
-  border-color: rgba(227, 176, 106, 0.4);
-  box-shadow: 0 26px 60px rgba(0, 0, 0, 0.45);
-}
+@media (hover: hover) {
+  .game-card:hover {
+    transform: translateY(-4px);
+    border-color: rgba(227, 176, 106, 0.4);
+    box-shadow: 0 26px 60px rgba(0, 0, 0, 0.45);
+  }
 
-.game-card:hover::before { opacity: .95; transform: scale(1.08); }
+  .game-card:hover::before { opacity: .95; transform: scale(1.08); }
+}
 
 .card-seal {
   flex: none;
@@ -245,6 +249,12 @@
   .brand-text span { display: none; }
   .brand-seal { width: 36px; height: 36px; font-size: 18px; }
   .brand-text strong { font-size: 15px; letter-spacing: 1px; }
+}
+
+/* 窄屏只保留「在线 / 棋室」两个统计，避免顶栏溢出 */
+@media (max-width: 560px) {
+  .topbar .stat-online,
+  .topbar .stat-rooms { display: block; }
 }
 
 @media (prefers-reduced-motion: reduce) {

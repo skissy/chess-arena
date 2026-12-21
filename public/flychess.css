@@ -222,7 +222,10 @@
 
 /* 响应式 */
 @media (max-width: 1120px) {
-  .fly-board-frame { max-width: 560px; }
+  .fly-board-frame {
+    max-width: min(560px, 70vh);
+    max-width: min(560px, 70dvh);
+  }
   .dice-area { margin-bottom: 4px; }
 }
 

@@ -611,7 +611,7 @@ function syncCanvasSize() {
   const canvas = $('boardCanvas');
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = Math.round(rect.width * dpr);
   const h = Math.round(rect.height * dpr);
   if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
@@ -635,7 +635,7 @@ function drawBoard() {
   if (!canvas) return;
   syncCanvasSize();
   const rect = canvas.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const w = rect.width * dpr;
   const h = rect.height * dpr;
   if (w <= 0 || h <= 0) return;

@@ -51,9 +51,19 @@
   display: block;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .4);
 }
-.skin-btn:hover { background: rgba(255, 255, 255, .06); color: #f0dcb4; }
+@media (hover: hover) {
+  .skin-btn:hover { background: rgba(255, 255, 255, .06); color: #f0dcb4; }
+}
 .skin-btn.active { border-color: rgba(227, 176, 106, .55); background: rgba(227, 176, 106, .14); color: #f0dcb4; }
+
+@media (max-width: 1120px) {
+  .gomoku-board-frame {
+    max-width: min(560px, 70vh);
+    max-width: min(560px, 70dvh);
+  }
+}
 
 @media (max-width: 640px) {
   .gomoku-board-frame { padding: 4px; }
+  .skin-btn { height: 44px; padding: 0 12px; }
 }
