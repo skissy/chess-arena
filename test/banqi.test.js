@@ -442,6 +442,44 @@ test('api e2e: seat offline over 60s can be taken over, online seat cannot', asy
   assert.equal(room.spectators.get(again.token).name, '接替乙');
 });
 
+/* ---------- 人机对战 ---------- */
+
+test('ai mode creates a playing room with a computer opponent that cannot be taken over', () => {
+  const room = bn.createRoom('人机构', '玩家', { mode: 'ai' });
+  assert.equal(room.mode, 'ai');
+  assert.equal(room.status, 'playing');
+  assert.equal(room.turn, 'a');
+  assert.equal(room.players.b.isAI, true);
+
+  const hostToken = room.players.a.token;
+  const state = bn.snapshot(room, hostToken);
+  assert.equal(state.mode, 'ai');
+  assert.equal(state.mySlot, 'a');
+  assert.equal(state.players.b.isAI, true);
+  assert.equal(state.players.b.online, true);
+  assert.equal(state.takeover.b, false, '电脑座位不可被接替');
+  assert.equal(state.canFlip, true);
+  assert.ok(!bn.publicRoomList().some((r) => r.id === room.id), '人机房间不进大厅');
+});
+
+test('ai mode computer responds automatically after the human moves', async () => {
+  const room = bn.createRoom('人机对局', '玩家', { mode: 'ai' });
+  assert.equal(bn.applyFlip(room, 'a', 0), null);
+  assert.equal(room.turn, 'b');
+
+  const waitFor = async (pred, timeoutMs) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (pred()) return true;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return pred();
+  };
+  const done = await waitFor(() => room.turn === 'a' || room.status === 'over', 3000);
+  assert.ok(done, '电脑应在回合内自动行动');
+  assert.equal(room.moveCount, 2, '人类翻牌 + 电脑行动');
+});
+
 test('api e2e: chat ids stay unique and monotonic within a room', async (t) => {
   const { startServer, stopServer } = require('../server');
   const server = await startServer(0, '127.0.0.1');

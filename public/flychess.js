@@ -182,12 +182,15 @@ async function createRoom() {
   const roomName = $('roomNameInput').value.trim() || '飞行棋对局';
   const usedName = nickInput.value.trim() || n;
   if (usedName !== n) setNick(usedName);
+  const mode = $('modeSelect')?.value === 'ai' ? 'ai' : 'multi';
 
   try {
+    const payload = { name: usedName, roomName };
+    if (mode === 'ai') payload.mode = 'ai';
     const r = await fetch('api/flychess/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: usedName, roomName }),
+      body: JSON.stringify(payload),
     });
     const d = await r.json();
     if (!d.ok) throw new Error(d.error || '创建失败');
@@ -474,7 +477,8 @@ function renderSeats(room) {
       const online = p.online;
       seatEl.querySelector('.fly-seat-name').innerHTML =
         `<span class="presence ${online ? '' : 'off'}"></span>${esc(p.name)}`;
-      seatEl.querySelector('.fly-seat-meta').textContent = SEAT_NAMES[s] + (s === 'r' ? ' · 先手' : '');
+      seatEl.querySelector('.fly-seat-meta').textContent =
+        SEAT_NAMES[s] + (p.isAI ? ' · 电脑' : '') + (s === 'r' ? ' · 先手' : '');
     } else {
       seatEl.querySelector('.fly-seat-name').innerHTML = '虚位以待';
       seatEl.querySelector('.fly-seat-meta').textContent = SEAT_NAMES[s];
@@ -523,7 +527,10 @@ function renderDice(room) {
       pickHint.classList.add('hidden');
     }
   } else {
-    hint.textContent = room.turn ? `轮到 ${SEAT_NAMES[room.turn]}，等待中…` : '等待玩家入座…';
+    const turnPlayer = room.turn ? room.players[room.turn] : null;
+    hint.textContent = turnPlayer && turnPlayer.isAI
+      ? '电脑思考中…'
+      : (room.turn ? `轮到 ${SEAT_NAMES[room.turn]}，等待中…` : '等待玩家入座…');
     pickHint.classList.add('hidden');
   }
 }

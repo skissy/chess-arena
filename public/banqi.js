@@ -197,9 +197,12 @@ async function createRoom() {
   const usedName = $('nickInput').value.trim() || n;
   if (usedName !== n) setNick(usedName);
   const roomName = $('roomNameInput').value.trim() || '暗兽棋对局';
+  const mode = $('modeSelect')?.value === 'ai' ? 'ai' : 'multi';
 
   try {
-    const d = await post('api/banqi/rooms', { name: usedName, roomName });
+    const payload = { name: usedName, roomName };
+    if (mode === 'ai') payload.mode = 'ai';
+    const d = await post('api/banqi/rooms', payload);
     lsSet(tokenKey(d.roomId), d.token);
     enterRoom(d.roomId, d.token);
   } catch (e) {
@@ -357,8 +360,8 @@ function renderRoom() {
       if (p.color === 'r') dot.classList.add('red');
       else if (p.color === 'b') dot.classList.add('blue');
       dot.textContent = p.color === 'r' ? '红' : p.color === 'b' ? '蓝' : '?';
-      nameEl.textContent = p.name + (p.online ? '' : '（离线）');
-      metaEl.textContent = (slot === 'a' ? '房主' : '挑战者')
+      nameEl.textContent = p.name + (p.isAI ? ' · AI' : (p.online ? '' : '（离线）'));
+      metaEl.textContent = (p.isAI ? '电脑' : (slot === 'a' ? '房主' : '挑战者'))
         + ' · ' + (p.color ? COLOR_NAMES[p.color] : '阵营待定');
     } else {
       dot.classList.add('empty');

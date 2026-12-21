@@ -704,4 +704,52 @@ test('only the host sees canStart and can delete the room', async () => {
   assert.equal(forbidden.status, 403);
 });
 
+/* ---------- 人机对战 ---------- */
+test('ai mode creates a playing room with a computer opponent and hides it from the lobby', () => {
+  const room = fc.createRoom('人机房', '玩家', { mode: 'ai' });
+  assert.equal(room.mode, 'ai');
+  assert.equal(room.status, 'playing');
+  assert.equal(room.players.r.isAI, false);
+  assert.equal(room.players.b.isAI, true);
+  assert.equal(room.turn, 'r');
+
+  const snap = fc.snapshot(room, room.players.r.token);
+  assert.equal(snap.mode, 'ai');
+  assert.equal(snap.players.b.isAI, true);
+  assert.equal(snap.players.b.online, true);
+  assert.equal(snap.canRoll, true);
+  assert.equal(snap.canStart, false);
+  assert.ok(!fc.publicRoomList().some((r) => r.id === room.id), '人机房间不进大厅');
+});
+
+test('ai mode computer rolls and moves on its turn', async () => {
+  const room = fc.createRoom('人机对局', '玩家', { mode: 'ai' });
+  // 红方投出 1，轮到蓝方电脑
+  const realRandom = Math.random;
+  Math.random = () => 0.0001;
+  try {
+    const err = fc.rollDice(room, room.players.r.token);
+    assert.equal(err, null);
+  } finally {
+    Math.random = realRandom;
+  }
+  assert.equal(room.turn, 'b');
+
+  const waitFor = async (pred, timeoutMs) => {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if (pred()) return true;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return pred();
+  };
+  const done = await waitFor(() => room.turn === 'r' || room.status === 'over', 6000);
+  assert.ok(done, '电脑应在轮到它时自动投骰并行动');
+  const sysMsgs = room.chat.filter((c) => c.role === 'sys').map((c) => c.text).join('\n');
+  assert.ok(
+    room.chat.some((c) => c.role === 'b') || sysMsgs.includes('蓝方 投出'),
+    '电脑应完成投骰或移动'
+  );
+});
+
 console.log('All tests passed!');

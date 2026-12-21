@@ -109,19 +109,23 @@ function newBoard() {
   return shuffle(deck);
 }
 
-function createRoom(name, hostName) {
+function createRoom(name, hostName, opts = {}) {
   const id = rid();
   const host = uniqueName(hostName);
+  const mode = opts.mode === 'ai' ? 'ai' : 'multi';
   const room = {
     id,
     name: cleanName(name, '无名棋室'),
     createdAt: Date.now(),
     lastActive: Date.now(),
     status: 'waiting', // waiting | playing | over
+    mode,              // 'multi' | 'ai'
 
     players: {
-      a: { token: token(), name: host, lastSeen: Date.now(), color: null, rematch: false },
-      b: null,
+      a: { token: token(), name: host, lastSeen: Date.now(), color: null, rematch: false, isAI: false },
+      b: mode === 'ai'
+        ? { token: null, name: '电脑', lastSeen: Date.now(), color: null, rematch: false, isAI: true }
+        : null,
     },
     spectators: new Map(),
     chat: [],
@@ -140,9 +144,14 @@ function createRoom(name, hostName) {
     idlePlies: 0,
     moveCount: 0,
     lastAction: null,
+    aiTimer: null,
   };
   room.hostToken = room.players.a.token;
   rooms.set(id, room);
+  if (mode === 'ai') {
+    resetGame(room);
+    pushChat(room, 'sys', '系统', `🎮 ${room.players.a.name} 对阵 ${room.players.b.name}，对局开始！房主先翻牌定阵营。`);
+  }
   return room;
 }
 
@@ -166,13 +175,17 @@ function touch(room, viewerToken) {
 }
 
 function isOnline(member) {
-  return !!member && Date.now() - member.lastSeen < PRESENCE_MS;
+  if (!member) return false;
+  if (member.isAI) return true;
+  return Date.now() - member.lastSeen < PRESENCE_MS;
 }
 
-/** 座位是否可入座：空位，或持有者离线超过 OFFLINE_SEAT_MS */
+/** 座位是否可入座：空位，或持有者离线超过 OFFLINE_SEAT_MS；电脑座位永不可入座 */
 function seatFree(room, slot) {
   const p = room.players[slot];
-  return !p || Date.now() - p.lastSeen > OFFLINE_SEAT_MS;
+  if (!p) return true;
+  if (p.isAI) return false;
+  return Date.now() - p.lastSeen > OFFLINE_SEAT_MS;
 }
 
 /** 仅统计在线观战者（与棋室视图保持一致） */
@@ -184,10 +197,15 @@ function onlineSpectators(room) {
 
 function roleOf(room, viewerToken) {
   for (const s of SLOTS) {
-    if (room.players[s] && room.players[s].token === viewerToken) return s;
+    const p = room.players[s];
+    if (p && !p.isAI && p.token === viewerToken) return s;
   }
   if (room.spectators.has(viewerToken)) return 'spec';
   return null;
+}
+
+function isAISlot(room, slot) {
+  return !!(room.players[slot] && room.players[slot].isAI);
 }
 
 function colorOfSlot(room, slot) {
@@ -221,6 +239,7 @@ function pushChat(room, role, name, text) {
 }
 
 function resetGame(room) {
+  cancelAITimer(room);
   room.board = newBoard();
   room.status = 'playing';
   room.turn = 'a';
@@ -314,6 +333,7 @@ function hasAction(room, slot) {
 }
 
 function finish(room, winner, reason, text, winnerSlot) {
+  cancelAITimer(room);
   room.status = 'over';
   room.winner = winner;
   room.winnerSlot = winnerSlot || null;
@@ -367,6 +387,122 @@ function advance(room, moverSlot) {
   room.turn = OTHER_SLOT[moverSlot];
   room.turnStartedAt = Date.now();
   bump(room);
+  scheduleAI(room);
+}
+
+/* ------------------------------------------------------------------ */
+/* 人机对战 AI                                                         */
+/* ------------------------------------------------------------------ */
+
+const AI_THINK_MIN_MS = 600;
+const AI_THINK_JITTER_MS = 500;
+
+function cancelAITimer(room) {
+  if (room.aiTimer) {
+    clearTimeout(room.aiTimer);
+    room.aiTimer = null;
+  }
+}
+
+function isAITurn(room) {
+  return room.mode === 'ai' && room.status === 'playing' && isAISlot(room, room.turn);
+}
+
+function scheduleAI(room) {
+  if (!isAITurn(room)) return;
+  cancelAITimer(room);
+  const delay = AI_THINK_MIN_MS + Math.floor(Math.random() * AI_THINK_JITTER_MS);
+  room.aiTimer = setTimeout(() => {
+    room.aiTimer = null;
+    if (!isAITurn(room)) return;
+    runAITurn(room);
+  }, delay);
+  if (typeof room.aiTimer.unref === 'function') room.aiTimer.unref();
+}
+
+function pieceValue(animal) {
+  return animal + 1; // 鼠 1 ... 象 8
+}
+
+/** 评估一步走子：吃子收益 + 落点安全性 + 逃离威胁的收益 */
+function evaluateAIMove(room, color, from, to) {
+  const board = room.board;
+  const piece = board[from];
+  const target = board[to];
+  let score = 0;
+
+  if (target && target.up && target.c !== color) {
+    const res = canCapture(piece.a, target.a);
+    if (res === true) {
+      score += pieceValue(target.a) * 2;
+      if (countColor(room, target.c) === 1) score += 100;
+    } else if (res === 'mutual') {
+      score += pieceValue(piece.a) * 0.2;
+    }
+  }
+
+  let threats = 0;
+  for (const n of neighbors(to)) {
+    const c = board[n];
+    if (!c || !c.up || c.c === color) continue;
+    if (canCapture(c.a, piece.a) === true) threats++;
+  }
+  score -= threats * pieceValue(piece.a) * 1.5;
+
+  for (const n of neighbors(from)) {
+    const c = board[n];
+    if (!c || !c.up || c.c === color || c === target) continue;
+    if (canCapture(c.a, piece.a) === true) {
+      score += pieceValue(piece.a) * 0.8;
+      break;
+    }
+  }
+
+  const cx = to % 4;
+  const cy = Math.floor(to / 4);
+  score += (1.5 - (Math.abs(cx - 1.5) + Math.abs(cy - 1.5)) / 2) * 0.1;
+  return score;
+}
+
+/** 电脑决策：能吃到好子就吃，被威胁就逃，否则翻暗棋探路 */
+function chooseAIAction(room, slot) {
+  const hidden = hiddenIndexes(room);
+  const color = colorOfSlot(room, slot);
+
+  if (!room.colorAssigned || !color) {
+    if (hidden.length === 0) return null;
+    return { type: 'flip', index: hidden[Math.floor(Math.random() * hidden.length)] };
+  }
+
+  const moves = legalMoves(room, color);
+  let best = null;
+  let bestScore = -Infinity;
+  for (const m of moves) {
+    const score = evaluateAIMove(room, color, m.from, m.to) + Math.random() * 0.01;
+    if (score > bestScore) {
+      bestScore = score;
+      best = m;
+    }
+  }
+
+  const bestTarget = best ? room.board[best.to] : null;
+  const bestIsCapture = !!(bestTarget && bestTarget.up && bestTarget.c !== color);
+
+  if (best && (bestIsCapture || bestScore > 0 || hidden.length === 0)) {
+    return { type: 'move', from: best.from, to: best.to };
+  }
+  if (hidden.length > 0) {
+    return { type: 'flip', index: hidden[Math.floor(Math.random() * hidden.length)] };
+  }
+  return best ? { type: 'move', from: best.from, to: best.to } : null;
+}
+
+function runAITurn(room) {
+  const slot = room.turn;
+  const action = chooseAIAction(room, slot);
+  if (!action) return;
+  if (action.type === 'flip') applyFlip(room, slot, action.index);
+  else applyMove(room, slot, action.from, action.to);
 }
 
 /** 翻牌（内部版，不做 token 校验） */
@@ -492,7 +628,12 @@ function snapshot(room, viewerToken) {
   const playersInfo = {};
   for (const s of SLOTS) {
     playersInfo[s] = room.players[s]
-      ? { name: room.players[s].name, online: isOnline(room.players[s]), color: room.players[s].color }
+      ? {
+          name: room.players[s].name,
+          online: isOnline(room.players[s]),
+          color: room.players[s].color,
+          isAI: !!room.players[s].isAI,
+        }
       : null;
   }
 
@@ -523,6 +664,7 @@ function snapshot(room, viewerToken) {
     id: room.id,
     name: room.name,
     status: room.status,
+    mode: room.mode,
     numPlayers: numPlayers(room),
     turn: room.turn,
     turnColor: room.colorAssigned ? colorOfSlot(room, room.turn) : null,
@@ -564,6 +706,7 @@ function snapshot(room, viewerToken) {
 function publicRoomList() {
   const list = [];
   for (const room of rooms.values()) {
+    if (room.mode === 'ai') continue; // 人机房间不进大厅
     if (room.status === 'over' && Date.now() - room.lastActive > 20 * 60 * 1000) continue;
     const seated = seatedSlots(room);
     list.push({
@@ -607,7 +750,7 @@ async function handleBanqiApi(req, res, pathname, query) {
     }
     const body = await readBody(req);
     const hostName = cleanName(body.name, '红方棋手');
-    const room = createRoom(body.roomName, hostName);
+    const room = createRoom(body.roomName, hostName, { mode: body.mode });
     return json(res, 200, {
       ok: true,
       roomId: room.id,
@@ -796,6 +939,13 @@ async function handleBanqiApi(req, res, pathname, query) {
     if (!SLOTS.includes(slot)) return json(res, 403, { ok: false, error: '观战者不能发起重开' });
     if (room.status !== 'over') return json(res, 400, { ok: false, error: '对局结束后才能再来一局' });
 
+    if (room.mode === 'ai') {
+      resetGame(room);
+      pushChat(room, 'sys', '系统', '🎉 新的一局开始！房主先翻牌定阵营。');
+      bump(room);
+      return json(res, 200, { ok: true, restarted: true, state: snapshot(room, viewer) });
+    }
+
     room.players[slot].rematch = true;
     const seated = seatedSlots(room);
     if (seated.length === 2 && seated.every((s) => room.players[s].rematch)) {
@@ -818,6 +968,7 @@ async function handleBanqiApi(req, res, pathname, query) {
     if (room.status === 'playing') {
       return json(res, 409, { ok: false, error: '对局进行中，无法删除' });
     }
+    cancelAITimer(room);
     pushChat(room, 'sys', '系统', '创建者已解散棋室');
     bump(room);
     releaseRoomNames(room);
@@ -877,6 +1028,7 @@ function startMaintenance() {
         autoPlay(room);
       }
       if (now - room.lastActive > ROOM_TTL_MS) {
+        cancelAITimer(room);
         longPoll.clearRoom(room.id);
         releaseRoomNames(room);
         rooms.delete(room.id);
@@ -898,6 +1050,7 @@ function startMaintenance() {
 
 function stopMaintenance() {
   if (maintenanceTimer) { clearInterval(maintenanceTimer); maintenanceTimer = null; }
+  for (const room of rooms.values()) cancelAITimer(room);
   longPoll.close();
 }
 
