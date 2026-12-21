@@ -195,13 +195,20 @@ function renderLobby() {
 async function createRoom() {
   const n = nick();
   const usedName = $('nickInput').value.trim() || n;
-  if (usedName !== n) setNick(usedName);
   const roomName = $('roomNameInput').value.trim() || '暗兽棋对局';
-  const mode = $('modeSelect')?.value === 'ai' ? 'ai' : 'multi';
+
+  // 先让用户选择对战方式
+  const pick = await openCreateDialog({
+    aiHint: '与电脑一对一，立刻开局',
+    aiNote: '人机对战：你坐房主先手翻牌，与电脑对弈，其他人仅可观战。',
+  });
+  if (!pick) return;
+
+  if (usedName !== n) setNick(usedName);
 
   try {
     const payload = { name: usedName, roomName };
-    if (mode === 'ai') payload.mode = 'ai';
+    if (pick.mode === 'ai') payload.mode = 'ai';
     const d = await post('api/banqi/rooms', payload);
     lsSet(tokenKey(d.roomId), d.token);
     enterRoom(d.roomId, d.token);

@@ -279,14 +279,26 @@ function renderRoomList() {
 async function createRoom() {
   const btn = $('createBtn');
   const name = $('nickInput').value.trim() || nick();
+  // 先让用户选择对战方式（人机时再选执子与难度）
+  const pick = await openCreateDialog({
+    colors: [
+      { value: 'b', label: '执黑', hint: '先手' },
+      { value: 'w', label: '执白', hint: '后手' },
+    ],
+    defaultColor: 'b',
+    levels: true,
+  });
+  if (!pick) return;
+
   setNick(name);
   btn.disabled = true;
   try {
-    const mode = $('modeSelect')?.value === 'ai' ? 'ai' : 'multi';
-    const aiLevel = $('levelSelect')?.value || 'normal';
-    const humanColor = $('colorSelect')?.value || 'b';
     const body = { name, roomName: $('roomNameInput').value.trim() };
-    if (mode === 'ai') { body.mode = 'ai'; body.aiLevel = aiLevel; body.humanColor = humanColor; }
+    if (pick.mode === 'ai') {
+      body.mode = 'ai';
+      body.aiLevel = pick.aiLevel;
+      body.humanColor = pick.humanColor;
+    }
     const res = await fetch('api/gomoku/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1189,15 +1201,6 @@ function bind() {
   $('nickInput').value = nick();
   $('createBtn').addEventListener('click', createRoom);
   $('roomNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') createRoom(); });
-  const toggleAIOpts = () => {
-    const isAI = $('modeSelect')?.value === 'ai';
-    const cs = $('colorSelect');
-    const ls = $('levelSelect');
-    if (cs) cs.style.display = isAI ? 'inline-flex' : 'none';
-    if (ls) ls.style.display = isAI ? 'inline-flex' : 'none';
-  };
-  $('modeSelect')?.addEventListener('change', toggleAIOpts);
-  toggleAIOpts();
   $('refreshBtn').addEventListener('click', loadRooms);
   $('backBtn').addEventListener('click', backToLobby);
   $('brandHome').addEventListener('click', () => { if (S.view === 'room') backToLobby(); });

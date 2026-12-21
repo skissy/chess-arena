@@ -181,12 +181,19 @@ async function createRoom() {
   const nickInput = $('nickInput');
   const roomName = $('roomNameInput').value.trim() || '飞行棋对局';
   const usedName = nickInput.value.trim() || n;
+
+  // 先让用户选择对战方式
+  const pick = await openCreateDialog({
+    aiHint: '与电脑一对一，立刻开局',
+    aiNote: '人机对战：你执红方先手，与蓝方电脑对决，其他玩家仅可观战。',
+  });
+  if (!pick) return;
+
   if (usedName !== n) setNick(usedName);
-  const mode = $('modeSelect')?.value === 'ai' ? 'ai' : 'multi';
 
   try {
     const payload = { name: usedName, roomName };
-    if (mode === 'ai') payload.mode = 'ai';
+    if (pick.mode === 'ai') payload.mode = 'ai';
     const r = await fetch('api/flychess/rooms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

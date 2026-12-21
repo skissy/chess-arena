@@ -662,6 +662,74 @@ select.input option {
   to { opacity: 1; transform: none; }
 }
 
+/* ---------------- 创建棋室选项弹窗 ---------------- */
+.create-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(6, 9, 14, 0.7);
+  backdrop-filter: blur(4px);
+}
+.create-card {
+  width: min(440px, 100%);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  padding: 22px;
+  border-radius: 18px;
+  background: rgba(20, 25, 35, 0.98);
+  border: 1px solid var(--line);
+  box-shadow: 0 30px 60px rgba(0, 0, 0, 0.55);
+  animation: confirmIn 0.18s ease-out;
+}
+.create-card h3 { margin: 0 0 6px; font-size: 17px; letter-spacing: 1px; }
+.create-sub { margin: 0 0 18px; font-size: 13px; color: var(--muted); }
+.create-field { margin-bottom: 16px; }
+.create-label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 12px;
+  letter-spacing: 1px;
+  color: var(--muted);
+}
+.create-opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.create-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+.create-opt strong { font-size: 14px; font-weight: 600; }
+.create-opt small { font-size: 12px; line-height: 1.5; color: var(--muted); }
+.create-opt:hover { border-color: rgba(227, 176, 106, 0.45); }
+.create-opt[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.create-opt[aria-pressed="true"] strong { color: var(--accent); }
+.create-opt[aria-pressed="true"] small { color: #c0cbdc; }
+.create-opts.compact { grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); }
+.create-opts.compact .create-opt { align-items: center; text-align: center; padding: 10px 8px; }
+.create-hint {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(111, 168, 255, 0.25);
+  background: rgba(111, 168, 255, 0.1);
+  font-size: 12px;
+  line-height: 1.6;
+  color: #b9cbe6;
+}
+.create-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+
 /* 聊天 */
 .chat-panel {
   display: flex;
